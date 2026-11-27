@@ -27,6 +27,7 @@ from utils.versioning import VersionInfo
 
 GITHUB_API_SERVER = "https://api.github.com/repos/ArPIHomeSecurity/arpi_server/releases"
 GITHUB_API_WEBAPP = "https://api.github.com/repos/ArPIHomeSecurity/arpi_webapplication/releases"
+WEBAPPLICATION_DIR = "/home/argus/webapplication"
 
 
 class AssetNotFoundError(Exception):
@@ -167,10 +168,7 @@ def upgrade_webapplication(tmp_dir: str) -> None:
     """
     Copy the extracted webapplication code to /home/argus/webapplication.
     """
-    dst_dir = "/home/argus/webapplication"
-    # remove old webapplication dir if exists
-    if os.path.exists(dst_dir):
-        shutil.rmtree(dst_dir)
+    dst_dir = WEBAPPLICATION_DIR
 
     # find the root of the extracted webapplication
     entries = os.listdir(tmp_dir)
@@ -179,7 +177,33 @@ def upgrade_webapplication(tmp_dir: str) -> None:
     else:
         src_dir = tmp_dir
 
-    shutil.copytree(src_dir, dst_dir)
+    if not os.listdir(src_dir):
+        raise ValueError("Extracted webapplication archive is empty")
+
+    # clean up any existing backup before proceeding with the upgrade
+    backup_dir = f"{dst_dir}.backup"
+    if os.path.exists(backup_dir):
+        shutil.rmtree(backup_dir)
+
+    # backup the existing webapplication before replacing it
+    if os.path.exists(dst_dir):
+        shutil.move(dst_dir, backup_dir)
+
+    # do the upgrade or rollback in case of failure
+    try:
+        shutil.copytree(src_dir, dst_dir)
+    except Exception:
+        if os.path.exists(dst_dir):
+            shutil.rmtree(dst_dir)
+        if os.path.exists(backup_dir):
+            shutil.move(backup_dir, dst_dir)
+
+        print(f"      ⚠️  Upgrade failed, rolled back to previous version.")
+        raise
+
+    # clean up the backup after successful upgrade
+    if os.path.exists(backup_dir):
+        shutil.rmtree(backup_dir)
 
 
 def check_and_upgrade(
