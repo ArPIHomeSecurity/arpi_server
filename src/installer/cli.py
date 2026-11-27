@@ -50,21 +50,23 @@ INSTALLERS = {
 COMPONENTS = INSTALLERS.keys()
 
 
+DEFAULT_CONFIG = InstallerConfig(
+    postgresql_version=os.getenv("POSTGRESQL_VERSION"),
+    nginx_version=os.getenv("NGINX_VERSION", "1.30.8"),
+    db_name=os.getenv("ARGUS_DB_NAME", "argus"),
+    data_set_name=os.getenv("DATA_SET_NAME", ""),
+    user=os.getenv("ARGUS_USER", "argus"),
+    board_version=int(os.getenv("BOARD_VERSION", "3")),
+    secrets_manager=SecretsManager(os.getenv("ARGUS_USER", "argus")),
+    use_simulator=os.getenv("USE_SIMULATOR", "false").lower() == "true",
+    verbose=False,
+)
+
 class ArpiOrchestrator:
     """Main orchestrator for ArPI installation components"""
 
     def __init__(self):
-        self.config = InstallerConfig(
-            postgresql_version=os.getenv("POSTGRESQL_VERSION"),
-            nginx_version=os.getenv("NGINX_VERSION", "1.30.4"),
-            db_name=os.getenv("ARGUS_DB_NAME", "argus"),
-            data_set_name=os.getenv("DATA_SET_NAME", ""),
-            user=os.getenv("ARGUS_USER", "argus"),
-            board_version=int(os.getenv("BOARD_VERSION", "3")),
-            secrets_manager=SecretsManager(os.getenv("ARGUS_USER", "argus")),
-            use_simulator=os.getenv("USE_SIMULATOR", "false").lower() == "true",
-            verbose=False,
-        )
+        self.config = DEFAULT_CONFIG
         self._installer_cache = {}
 
     def get_installer(self, component: str) -> BaseInstaller:
