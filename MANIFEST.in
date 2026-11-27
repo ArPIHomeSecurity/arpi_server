@@ -1,3 +1,4 @@
 
 include config.env
 recursive-include migrations *.py *.ini *.mako README
+recursive-include src/simulator *.tcss

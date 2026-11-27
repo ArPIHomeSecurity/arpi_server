@@ -85,6 +85,7 @@ packages = {find = {where = ["src"]}}
 [tool.setuptools.package-data]
 server = ["version.json"]
 mcp_server = ["prompts/*.txt"]
+simulator = ["*.tcss"]
 
 [tool.setuptools.data-files]
 "etc/arpi-server/" = ["config.env"]
