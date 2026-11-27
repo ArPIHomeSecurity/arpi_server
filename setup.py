@@ -15,7 +15,7 @@ class PreBuild(build):
 
     def run(self):
         """Create config.env from .env.prod before building."""
-        source = Path(f".env.{os.getenv('ENVIRONMENT', 'prod')}")
+        source = Path(f".env.{os.getenv('ARPI_ENVIRONMENT', 'prod')}")
         if not Path.exists(source):
             print(f"File not found: {source}")
             raise FileNotFoundError
@@ -39,7 +39,7 @@ class PreSDist(sdist):
 
     def run(self):
         """Create config.env from .env.prod before creating source distribution."""
-        source = Path(f".env.{os.getenv('ENVIRONMENT', 'prod')}")
+        source = Path(f".env.{os.getenv('ARPI_ENVIRONMENT', 'prod')}")
         if not Path.exists(source):
             print(f"File not found: {source}")
             raise FileNotFoundError

@@ -62,6 +62,7 @@ DEFAULT_CONFIG = InstallerConfig(
     verbose=False,
 )
 
+
 class ArpiOrchestrator:
     """Main orchestrator for ArPI installation components"""
 

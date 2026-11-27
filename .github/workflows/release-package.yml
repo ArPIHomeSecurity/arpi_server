@@ -176,7 +176,7 @@ jobs:
       - name: Build and package server 🏗️
         run: |
           scripts/create_bootstrap_package.sh
-          scripts/create_package.sh
+          scripts/create_package.sh prod
 
       - name: Push changes and tags 🚀
         run: |
