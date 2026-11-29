@@ -8,9 +8,13 @@ on:
   pull_request:
     paths:
       - '**/*.py'
+      - 'uv.lock'
+      - '.github/workflows/ci-lint.yml'
   push:
     paths:
       - '**/*.py'
+      - 'uv.lock'
+      - '.github/workflows/ci-lint.yml'
     branches:
       - 'main'
       - 'dev_*'
