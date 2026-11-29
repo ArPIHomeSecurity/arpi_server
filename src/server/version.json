@@ -1,9 +1,9 @@
 {
-  "version": "v3.0.0_RC02:b10d307",
+  "version": "v3.0.0_RC03:df0fa89",
   "major": 3,
   "minor": 0,
   "patch": 0,
   "prerelease": "RC",
-  "prerelease_num": "02",
-  "commit_id": "b10d307"
+  "prerelease_num": "03",
+  "commit_id": "df0fa89"
 }
