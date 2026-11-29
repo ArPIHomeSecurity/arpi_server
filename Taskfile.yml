@@ -279,7 +279,7 @@ tasks:
   deps:list-outdated:
     desc: List outdated dependencies
     cmds:
-      - uv pip list --outdated
+      - uv lock --upgrade --dry-run
 
   deps:upgrade:
     desc: Upgrade dependencies
