@@ -163,9 +163,7 @@ async def create_output(
             area_service = AreaService(get_database_session())
             result = await ctx.elicit(
                 "Which area is the sensor located in?",
-                response_type=[
-                    f"{area.name} ({area.id})" for area in area_service.get_areas()
-                ],
+                response_type=[f"{area.name} ({area.id})" for area in area_service.get_areas()],
             )
             if result.action == "accept":
                 area_id = int(result.data.split("(")[-1].rstrip(")"))
@@ -252,9 +250,7 @@ async def update_output(
                     {
                         "area_id": {
                             "type": "integer",
-                            "oneOf": [
-                                {"const": area.id, "title": area.name} for area in areas
-                            ],
+                            "oneOf": [{"const": area.id, "title": area.name} for area in areas],
                         }
                     },
                 )
@@ -263,9 +259,7 @@ async def update_output(
             area_service = AreaService(get_database_session())
             result = await ctx.elicit(
                 "Which area is the sensor located in?",
-                response_type=[
-                    f"{area.name} ({area.id})" for area in area_service.get_areas()
-                ],
+                response_type=[f"{area.name} ({area.id})" for area in area_service.get_areas()],
             )
             if result.action == "accept":
                 area_id = int(result.data.split("(")[-1].rstrip(")"))

@@ -198,7 +198,7 @@ def upgrade_webapplication(tmp_dir: str) -> None:
         if os.path.exists(backup_dir):
             shutil.move(backup_dir, dst_dir)
 
-        print(f"      ⚠️  Upgrade failed, rolled back to previous version.")
+        print("      ⚠️  Upgrade failed, rolled back to previous version.")
         raise
 
     # clean up the backup after successful upgrade

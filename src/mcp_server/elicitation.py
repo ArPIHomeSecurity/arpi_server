@@ -11,8 +11,7 @@ def uses_guard_elicitation(ctx: Context) -> bool:
     """Return whether the active connection requires modern guard elicitation."""
     request_context = ctx.request_context
     return (
-        request_context is not None
-        and request_context.protocol_version >= MODERN_PROTOCOL_VERSION
+        request_context is not None and request_context.protocol_version >= MODERN_PROTOCOL_VERSION
     )
 
 
