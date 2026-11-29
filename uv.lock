@@ -311,7 +311,7 @@ requires-dist = [
     { name = "flask-migrate", specifier = "~=4.1" },
     { name = "flask-sqlalchemy", specifier = "~=3.1" },
     { name = "gunicorn", specifier = "~=26.0" },
-    { name = "noipy", specifier = "~=1.5.3" },
+    { name = "noipy", specifier = "~=2.0.0" },
     { name = "paho-mqtt", specifier = "~=2.1" },
     { name = "psycopg2-binary", specifier = "~=2.9" },
     { name = "python-crontab", specifier = "~=2.7.0" },
@@ -2026,14 +2026,14 @@ wheels = [
 
 [[package]]
 name = "noipy"
-version = "1.5.3"
+version = "2.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/da/cb/10207b680ea5da57355f2480bc0d0c3fc58fac5371d6761e8cc1874b0918/noipy-1.5.3.tar.gz", hash = "sha256:05f9eebb7a9511ca8c34569f749fbb9c4800b3849421324c1838aaa20e550e0c", size = 17776, upload-time = "2020-02-09T21:38:59.002Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e8/dd/d91f2f715d3ad42fe7fd3450ca66a3bc14f6f0ebb8b3cec884be850599db/noipy-2.0.0.tar.gz", hash = "sha256:e30da09d61bd7609b6d915846bb1df0ccce86391d53bacdc6de09488260fe709", size = 19313, upload-time = "2025-07-03T01:14:08.33Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/f5/37/5eec9d262308296c8a3cd8e7ed98bf5568c3eaccbc67920cf0f317c061b3/noipy-1.5.3-py2.py3-none-any.whl", hash = "sha256:82aaaea3a00f1e55aee3a1f8caad007ca6ff67367eafa593e244a5919a757257", size = 14736, upload-time = "2020-02-09T21:38:57.633Z" },
+    { url = "https://files.pythonhosted.org/packages/f8/da/5c659443df1ef7feb80680f6ba496691ac89f2c8fe04bc1dc090c07ce2ce/noipy-2.0.0-py2.py3-none-any.whl", hash = "sha256:fd70d95747cd26a81abebb4fbdbb5352c69cd5e0ac6ecb195429b043366a13d9", size = 15027, upload-time = "2025-07-03T01:14:07.118Z" },
 ]
 
 [[package]]

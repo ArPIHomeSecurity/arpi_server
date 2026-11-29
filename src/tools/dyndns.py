@@ -3,6 +3,7 @@ import logging
 from dataclasses import asdict
 from ipaddress import ip_address
 from time import sleep, time
+from types import SimpleNamespace
 
 import requests
 from noipy.main import execute_update
@@ -108,17 +109,17 @@ class DynDns:
         :param noip_config: dictionary of settings (provider, username, password, hostname, ip)
         """
 
-        class Arguments:
-            pass
-
-        args = Arguments()
-        args.store = False
+        args = SimpleNamespace(
+            store=False,
+            provider=noip_config.provider,
+            usertoken=noip_config.username,
+            password=noip_config.password,
+            hostname=noip_config.hostname,
+            ip=noip_config.ip,
+            config=None,
+            url=None,
+        )
         try:
-            args.provider = noip_config.provider
-            args.usertoken = noip_config.username
-            args.password = noip_config.password
-            args.hostname = noip_config.hostname
-            args.ip = noip_config.ip
             return execute_update(args)
         except KeyError as key_error:
             logger.error("Failed to update NOIP provider! (%s)", key_error)
