@@ -142,10 +142,13 @@ def upgrade_server(tmp_dir: str, wheel_path: str, board_version: str, use_simula
         "USE_SIMULATOR": "true" if use_simulator else "false",
     }
 
-    # deploy source code
+    # ensure required packages are installed
+    install_packages(["python3-click"])
+
+    # deploy the environment for the server installation
     deploy_command = (
         f"cd {tmp_dir}; "
-        f"sudo {' '.join(f'{key}={value}' for key, value in install_config.items())} "
+        f"sudo env {' '.join(f'{key}={value}' for key, value in install_config.items())} "
         f"python3 ./src/installer/cli.py bootstrap"
     )
     subprocess.run(deploy_command, shell=True, check=True)
@@ -158,7 +161,7 @@ def upgrade_server(tmp_dir: str, wheel_path: str, board_version: str, use_simula
 
     install_command = (
         f"cd {tmp_dir}; "
-        f"sudo {' '.join(f'{key}={value}' for key, value in install_config.items())} "
+        f"sudo env {' '.join(f'{key}={value}' for key, value in install_config.items())} "
         f"./src/installer/cli.py post-install"
     )
     subprocess.run(install_command, shell=True, check=True)
@@ -300,9 +303,6 @@ def main():
     args = parser.parse_args()
 
     print("🔧 Starting ArPI upgrade process...")
-
-    # ensure required packages are installed
-    install_packages(["python3-click"])
 
     server_upgraded = check_and_upgrade(
         GITHUB_API_SERVER,
