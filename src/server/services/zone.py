@@ -2,6 +2,8 @@
 Zone service module to handle zone-related operations.
 """
 
+from sqlalchemy import select
+
 from server.ipc import IPCClient
 from server.services.base import (
     BaseService,
@@ -24,9 +26,8 @@ class ZoneService(BaseService):
         Returns:
             List of Zone objects
         """
-        query = self._db_session.query(Zone)
-
-        return query.order_by(Zone.name.asc()).all()
+        statement = select(Zone).order_by(Zone.name.asc())
+        return self._db_session.scalars(statement).all()
 
     def get_zone(self, zone_id: int) -> Zone:
         """
@@ -38,7 +39,7 @@ class ZoneService(BaseService):
         Returns:
             Zone object or None if not found
         """
-        zone = self._db_session.query(Zone).get(zone_id)
+        zone = self._db_session.get(Zone, zone_id)
         if not zone:
             raise ObjectNotFound("Zone not found")
 
@@ -48,7 +49,7 @@ class ZoneService(BaseService):
         self,
         name: str,
         description: str = "",
-        disarmed_delay: int = None,
+        disarmed_delay: int | None = None,
         away_alert_delay: int = 0,
         stay_alert_delay: int = 0,
         away_arm_delay: int = 0,

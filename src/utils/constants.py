@@ -1,4 +1,4 @@
-from logging import DEBUG, ERROR, INFO  # noqa: F401
+from logging import ERROR, INFO, WARNING
 
 # custom logging level for logging sensitive information
 TRACE = 5
@@ -15,6 +15,7 @@ THREAD_SECCON = "SecCon"
 THREAD_OUTPUT = "Output"
 THREAD_NETWORK = "Network"
 THREAD_SMS = "SMS"
+THREAD_ZIGBEE = "Zigbee"
 
 LOG_SERVICE = THREAD_SERVICE
 LOG_MONITOR = THREAD_MONITOR
@@ -30,6 +31,8 @@ LOG_ADPOWER = "AD.Power"
 LOG_ADOUTPUT = "AD.Output"
 LOG_ADGSM = "AD.GSM"
 LOG_ADKEYPAD = "AD.Keypad"
+LOG_ZIGBEE = THREAD_ZIGBEE
+LOG_ADZIGBEE = "AD.Zigbee"
 LOG_SECCON = THREAD_SECCON
 LOG_SC_CERTBOT = "CertBot"
 LOG_SC_DYNDNS = "DynDns"
@@ -46,12 +49,15 @@ LOGGING_MODULES = [
     (LOG_SOCKETIO, INFO),
     (LOG_MQTT, INFO),
     (LOG_SENSORS, INFO),
+    (LOG_ADSENSOR, INFO),
     (LOG_NOTIFIER, INFO),
     (LOG_SMS, INFO),
-    (LOG_ADSENSOR, INFO),
     (LOG_ADOUTPUT, INFO),
     (LOG_ADGSM, INFO),
     (LOG_ADKEYPAD, INFO),
+    (LOG_ZIGBEE, INFO),
+    (LOG_ADZIGBEE, INFO),
+    ("zigpy", WARNING),
     (LOG_SECCON, INFO),
     (LOG_SC_CERTBOT, INFO),
     (LOG_SC_DYNDNS, INFO),
@@ -73,6 +79,8 @@ MONITOR_ARM_DELAY_EXPIRED = "monitor_arm_delay_expired"
 MONITOR_DISARM = "monitor_disarm"
 MONITOR_GET_STATE = "monitor_get_state"
 MONITOR_UPDATE_CONFIG = "monitor_update_config"
+MONITOR_ZIGBEE_PAIRING = "monitor_zigbee_pairing"
+MONITOR_ZIGBEE_UNPAIR = "monitor_zigbee_unpair"
 MONITOR_UPDATE_KEYPAD = "monitor_update_keypad"
 MONITOR_REGISTER_CARD = "monitor_register_card"
 MONITOR_STOP = "monitor_stop"

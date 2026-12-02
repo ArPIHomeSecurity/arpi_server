@@ -6,6 +6,7 @@ from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ToolError
 from pydantic import Field
 
+from mcp_server.elicitation import get_guard_input, request_guard_input, uses_guard_elicitation
 from mcp_server.errors import ToolChangesNotAllowed, ToolObjectNotFound
 from monitor.database import get_database_session
 from server.services.area import AreaService
@@ -235,52 +236,95 @@ async def create_sensor(
         sensor_type_id: The ID of the sensor type (will be elicited if not provided)
         channel: The channel number the sensor is connected to (will be elicited if not provided)
     """
-    if area_id is None:
-        area_service = AreaService(get_database_session())
-        # TODO: use titled elicit responses once supported in the UI to avoid showing IDs to users
-        result = await ctx.elicit(
-            "Which area is the sensor located in?",
-            response_type=[f"{area.name} ({area.id})" for area in area_service.get_areas()],
-        )
-        if result.action == "accept":
-            area_id = int(result.data.split("(")[-1].rstrip(")"))
-        else:
-            area_id = None
+    if uses_guard_elicitation(ctx):
+        configuration = get_guard_input(ctx, "sensor_configuration")
+        missing_properties = {}
 
-    if zone_id is None:
-        zone_service = ZoneService(get_database_session())
-        result = await ctx.elicit(
-            "Which zone is the sensor located in?",
-            response_type=[f"{zone.name} ({zone.id})" for zone in zone_service.get_zones()],
-        )
-        if result.action == "accept":
-            zone_id = int(result.data.split("(")[-1].rstrip(")"))
-        else:
-            zone_id = None
+        if area_id is None:
+            areas = AreaService(get_database_session()).get_areas()
+            missing_properties["area_id"] = {
+                "type": "integer",
+                "oneOf": [{"const": area.id, "title": area.name} for area in areas],
+            }
+        if zone_id is None:
+            zones = ZoneService(get_database_session()).get_zones()
+            missing_properties["zone_id"] = {
+                "type": "integer",
+                "oneOf": [{"const": zone.id, "title": zone.name} for zone in zones],
+            }
+        if sensor_type_id is None:
+            sensor_types = SensorService(get_database_session()).get_sensor_types()
+            missing_properties["sensor_type_id"] = {
+                "type": "integer",
+                "oneOf": [
+                    {"const": sensor_type.id, "title": sensor_type.name}
+                    for sensor_type in sensor_types
+                ],
+            }
+        if channel is None:
+            missing_properties["channel"] = {
+                "type": "integer",
+                "oneOf": [
+                    {"const": channel_id, "title": f"CH{channel_id + 1:02}"}
+                    for channel_id in range(int(os.environ["INPUT_NUMBER"]))
+                ],
+            }
 
-    if sensor_type_id is None:
-        sensor_service = SensorService(get_database_session())
-        result = await ctx.elicit(
-            "What type of sensor is this?",
-            response_type=[
-                f"{sensor_type.name} ({sensor_type.id})"
-                for sensor_type in sensor_service.get_sensor_types()
-            ],
-        )
-        if result.action == "accept":
-            sensor_type_id = int(result.data.split("(")[-1].rstrip(")"))
-        else:
-            sensor_type_id = None
+        if missing_properties and configuration is None:
+            return request_guard_input(
+                "sensor_configuration",
+                "Provide the missing sensor configuration.",
+                missing_properties,
+            )
+        if configuration is not None:
+            area_id = area_id if area_id is not None else configuration.get("area_id")
+            zone_id = zone_id if zone_id is not None else configuration.get("zone_id")
+            sensor_type_id = (
+                sensor_type_id
+                if sensor_type_id is not None
+                else configuration.get("sensor_type_id")
+            )
+            channel = channel if channel is not None else configuration.get("channel")
+    else:
+        if area_id is None:
+            area_service = AreaService(get_database_session())
+            result = await ctx.elicit(
+                "Which area is the sensor located in?",
+                response_type=[f"{area.name} ({area.id})" for area in area_service.get_areas()],
+            )
+            if result.action == "accept":
+                area_id = int(result.data.split("(")[-1].rstrip(")"))
 
-    if channel is None:
-        result = await ctx.elicit(
-            "Which channel is the sensor connected to?",
-            response_type=[f"CH{i + 1:02} ({i})" for i in range(int(os.environ["INPUT_NUMBER"]))],
-        )
-        if result.action == "accept":
-            channel = int(result.data.split("(")[-1].rstrip(")"))
-        else:
-            channel = None
+        if zone_id is None:
+            zone_service = ZoneService(get_database_session())
+            result = await ctx.elicit(
+                "Which zone is the sensor located in?",
+                response_type=[f"{zone.name} ({zone.id})" for zone in zone_service.get_zones()],
+            )
+            if result.action == "accept":
+                zone_id = int(result.data.split("(")[-1].rstrip(")"))
+
+        if sensor_type_id is None:
+            sensor_service = SensorService(get_database_session())
+            result = await ctx.elicit(
+                "What type of sensor is this?",
+                response_type=[
+                    f"{sensor_type.name} ({sensor_type.id})"
+                    for sensor_type in sensor_service.get_sensor_types()
+                ],
+            )
+            if result.action == "accept":
+                sensor_type_id = int(result.data.split("(")[-1].rstrip(")"))
+
+        if channel is None:
+            result = await ctx.elicit(
+                "Which channel is the sensor connected to?",
+                response_type=[
+                    f"CH{i + 1:02} ({i})" for i in range(int(os.environ["INPUT_NUMBER"]))
+                ],
+            )
+            if result.action == "accept":
+                channel = int(result.data.split("(")[-1].rstrip(")"))
 
     if area_id is None or zone_id is None or sensor_type_id is None or channel is None:
         raise ToolError("Missing required information to create sensor")
@@ -484,7 +528,7 @@ def reset_sensor_reference(sensor_id=None):
 @sensor_mcp.tool(
     name="get_sensor_alert",
 )
-def get_sensor_alert(sensor_id=None):
+def get_sensor_alert(sensor_id=None) -> bool:
     """
     Get the alert status of a specific sensor or all sensors.
 
@@ -501,7 +545,7 @@ def get_sensor_alert(sensor_id=None):
 @sensor_mcp.tool(
     name="get_sensor_error",
 )
-def get_sensor_error(sensor_id=None):
+def get_sensor_error(sensor_id=None) -> bool:
     """
     Get the error status of a specific sensor or all sensors.
 
@@ -511,5 +555,22 @@ def get_sensor_error(sensor_id=None):
     try:
         sensor_service = SensorService(get_database_session())
         return sensor_service.get_sensor_error(sensor_id=sensor_id)
+    except ObjectNotFound:
+        raise ToolObjectNotFound("Sensor")
+
+
+@sensor_mcp.tool(
+    name="get_sensor_tamper",
+)
+def get_sensor_tamper(sensor_id=None) -> bool:
+    """
+    Get the tamper status of a specific sensor or all sensors.
+
+    Args:
+        sensor_id: ID of the sensor to get tamper status for (if None, gets tamper status for all sensors)
+    """
+    try:
+        sensor_service = SensorService(get_database_session())
+        return sensor_service.get_sensor_tamper(sensor_id=sensor_id)
     except ObjectNotFound:
         raise ToolObjectNotFound("Sensor")

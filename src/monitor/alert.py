@@ -2,12 +2,15 @@ import logging
 from datetime import datetime
 from threading import Event, Thread
 
+from sqlalchemy import select
+
 from monitor.actions import (
     MonitoringAlertCommand,
     MonitoringAlertDelayCommand,
     MonitoringSabotageCommand,
 )
 from monitor.broadcast import Broadcaster
+from monitor.config.helper import load_config
 from monitor.config.models import AlertSensitivityConfig, SyrenConfig
 from monitor.database import get_database_session
 from monitor.notifications.notifier import Notifier
@@ -46,13 +49,14 @@ class SensorAlert(Thread):
     def start_alert(
         cls,
         sensor_id,
+        sensor_name,
         delay,
         alert_type,
-        sensitivity: AlertSensitivityConfig,
+        sensitivity: AlertSensitivityConfig | None,
         broadcaster: Broadcaster,
     ):
         cls._stop_event.clear()
-        SensorAlert(sensor_id, delay, alert_type, sensitivity, broadcaster).start()
+        SensorAlert(sensor_id, sensor_name, delay, alert_type, sensitivity, broadcaster).start()
 
     @classmethod
     def stop_alerts(cls, disarm_id: int):
@@ -61,8 +65,8 @@ class SensorAlert(Thread):
 
         if disarm_id is not None:
             db_session = get_database_session()
-            alert = db_session.query(Alert).filter_by(end_time=None).first()
-            disarm = db_session.query(Disarm).get(disarm_id)
+            alert = db_session.scalar(select(Alert).where(Alert.end_time.is_(None)))
+            disarm = db_session.get(Disarm, disarm_id)
             if alert:
                 alert.end_time = datetime.now().astimezone()
                 alert.disarm = disarm
@@ -78,9 +82,10 @@ class SensorAlert(Thread):
     def __init__(
         self,
         sensor_id,
+        sensor_name,
         delay,
         alert_type,
-        sensitivity: AlertSensitivityConfig,
+        sensitivity: AlertSensitivityConfig | None,
         broadcaster: Broadcaster,
     ):
         """
@@ -88,6 +93,7 @@ class SensorAlert(Thread):
         """
         super().__init__(name=THREAD_ALERT)
         self._sensor_id = sensor_id
+        self._sensor_name = sensor_name
         self._delay = delay
         self._alert_type = alert_type
         self._sensitivity = sensitivity
@@ -97,7 +103,8 @@ class SensorAlert(Thread):
         start_time = datetime.now().astimezone()
         logger.debug("Alert prepared in arm state: %s", self._alert_type)
         logger.info(
-            "Alert prepared on sensor (id:%s) with %s seconds delay",
+            "Alert prepared on sensor %s(%s) with %s seconds delay",
+            self._sensor_name,
             self._sensor_id,
             self._delay,
         )
@@ -108,31 +115,28 @@ class SensorAlert(Thread):
 
         if self._stop_event.wait(self._delay):
             logger.info(
-                "Sensor (%s) alert stopped before %s seconds delay",
+                "Sensor %s(%s) alert stopped before %s seconds delay",
+                self._sensor_name,
                 self._sensor_id,
                 self._delay,
             )
             return
 
         logger.info(
-            "Alert started sensor (id:%s) after %s seconds delay",
+            "Alert started on sensor %s(%s) after %s seconds delay",
+            self._sensor_name,
             self._sensor_id,
             self._delay,
         )
 
         new_alert = False
         session = get_database_session()
-        alert = session.query(Alert).filter_by(end_time=None).first()
+        alert = session.scalar(select(Alert).where(Alert.end_time.is_(None)))
         if alert is None:
             alert = self.create_alert(session)
             new_alert = True
 
-        syren_config = SyrenConfig.load_config()
-        if syren_config is None:
-            logger.info("Missing syren settings, using defaults")
-            syren_config = SyrenConfig(
-                silent=Syren.SILENT, delay=Syren.DELAY, duration=Syren.DURATION
-            )
+        syren_config = load_config(SyrenConfig)
 
         self.add_sensor_to_alert(
             session=session,
@@ -146,6 +150,8 @@ class SensorAlert(Thread):
         if new_alert:
             sensor_descriptions = [
                 f"{item.sensor.description}(id:{item.sensor.id}/CH{(item.sensor.channel + 1):02d})"
+                if item.sensor.channel is not None
+                else f"{item.sensor.description}(id:{item.sensor.id})"
                 for item in alert.sensors
             ]
             Notifier.notify_alert_started(alert.id, sensor_descriptions, alert.start_time)
@@ -170,7 +176,7 @@ class SensorAlert(Thread):
         setting the start time to the current time, and initializing an empty list of sensors.
         The alert is then added to the database and returned.
         """
-        arm = session.query(Arm).filter_by(disarm=None).first()
+        arm = session.scalar(select(Arm).where(~Arm.disarm.has()))
         start_time = datetime.now().astimezone()
         alert = Alert(arm=arm, start_time=start_time, sensors=[])
         session.add(alert)
@@ -184,12 +190,12 @@ class SensorAlert(Thread):
         Adds a sensor to the given alert with the specified start time and delay.
         If the sensor is already added to the alert, it will not be added again.
         """
-        sensor = session.query(Sensor).get(self._sensor_id)
+        sensor = session.get(Sensor, self._sensor_id)
         already_added = any(alert_sensor.sensor.id == sensor.id for alert_sensor in alert.sensors)
 
         # we can't add a sensor twice to the same alert, check database AlertSensor schema
         if already_added:
-            logger.debug("Sensor by id: %s already added", self._sensor_id)
+            logger.debug("Sensor %s(%s) already added", sensor.name, sensor.id)
             return
 
         alert_sensor = AlertSensor(
@@ -200,13 +206,13 @@ class SensorAlert(Thread):
             start_time=start_time,
             delay=delay,
             silent=resolve_silent(syren_config.silent, sensor.silent_alert),
-            monitor_period=self._sensitivity.monitor_period,
-            monitor_threshold=self._sensitivity.monitor_threshold,
+            monitor_period=self._sensitivity.monitor_period if self._sensitivity else None,
+            monitor_threshold=self._sensitivity.monitor_threshold if self._sensitivity else None,
         )
         alert_sensor.sensor = sensor
         alert.sensors.append(alert_sensor)
         alert.silent = all(item.silent for item in alert.sensors)
         session.commit()
-        logger.debug("Added sensor by id: %s", self._sensor_id)
+        logger.debug("Added sensor %s(%s)", sensor.name, sensor.id)
 
         send_alert_state(alert.serialized)

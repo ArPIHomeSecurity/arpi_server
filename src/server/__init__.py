@@ -17,6 +17,7 @@ from server.blueprints.output import output_blueprint
 from server.blueprints.power import power_blueprint
 from server.blueprints.sensor import sensor_blueprint
 from server.blueprints.user import user_blueprint
+from server.blueprints.zigbee import zigbee_blueprint
 from server.blueprints.zone import zone_blueprint
 from server.database import db
 
@@ -36,10 +37,12 @@ DB_HOST = environ.get("DB_HOST", "/var/run/postgresql")
 db_user = environ.get("DB_USER")
 if db_user:
     app.config["SQLALCHEMY_DATABASE_URI"] = (
-        f"postgresql://{db_user}@/{environ['DB_SCHEMA']}?host={DB_HOST}"
+        f"postgresql+psycopg2://{db_user}@/{environ['DB_SCHEMA']}?host={DB_HOST}"
     )
 else:
-    app.config["SQLALCHEMY_DATABASE_URI"] = f"postgresql:///{environ['DB_SCHEMA']}?host={DB_HOST}"
+    app.config["SQLALCHEMY_DATABASE_URI"] = (
+        f"postgresql+psycopg2:///{environ['DB_SCHEMA']}?host={DB_HOST}"
+    )
 
 app.logger.debug("App config: %s", app.config)
 
@@ -61,6 +64,7 @@ app.register_blueprint(power_blueprint)
 app.register_blueprint(sensor_blueprint)
 app.register_blueprint(user_blueprint)
 app.register_blueprint(zone_blueprint)
+app.register_blueprint(zigbee_blueprint)
 
 
 @app.errorhandler(AssertionError)

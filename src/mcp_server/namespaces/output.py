@@ -5,6 +5,7 @@ from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ToolError
 from pydantic import Field
 
+from mcp_server.elicitation import get_guard_input, request_guard_input, uses_guard_elicitation
 from mcp_server.errors import ToolChangesNotAllowed, ToolObjectNotFound
 from monitor.database import get_database_session
 from monitor.output import OUTPUT_NAMES
@@ -129,32 +130,55 @@ async def create_output(
         default_state: The default state of the output
         enabled: Whether the output is enabled
     """
+    missing_properties = {}
     if trigger_type == OutputTriggerType.AREA and area_id is None:
-        area_service = AreaService(get_database_session())
-        # TODO: use titled elicit responses once supported in the UI to avoid showing IDs to users
-        result = await ctx.elicit(
-            "Which area is the sensor located in?",
-            response_type=[f"{area.name} ({area.id})" for area in area_service.get_areas()],
-        )
-        if result.action == "accept":
-            area_id = int(result.data.split("(")[-1].rstrip(")"))
-        else:
-            area_id = None
-
+        areas = AreaService(get_database_session()).get_areas()
+        missing_properties["area_id"] = {
+            "type": "integer",
+            "oneOf": [{"const": area.id, "title": area.name} for area in areas],
+        }
     if channel is None:
-        # skip the first output name since it's for channel 0 which is reserved for the siren
-        result = await ctx.elicit(
-            "Which channel is the sensor connected to?",
-            response_type=[
-                f"{output} ({channel_id})"
+        missing_properties["channel"] = {
+            "type": "integer",
+            "oneOf": [
+                {"const": channel_id, "title": output}
                 for channel_id, output in OUTPUT_NAMES.items()
                 if channel_id != 0
             ],
-        )
-        if result.action == "accept":
-            channel = int(result.data.split("(")[-1].rstrip(")"))
-        else:
-            channel = None
+        }
+
+    if uses_guard_elicitation(ctx):
+        configuration = get_guard_input(ctx, "output_configuration")
+        if missing_properties and configuration is None:
+            return request_guard_input(
+                "output_configuration",
+                "Provide the missing output configuration.",
+                missing_properties,
+            )
+        if configuration is not None:
+            area_id = area_id if area_id is not None else configuration.get("area_id")
+            channel = channel if channel is not None else configuration.get("channel")
+    else:
+        if "area_id" in missing_properties:
+            area_service = AreaService(get_database_session())
+            result = await ctx.elicit(
+                "Which area is the sensor located in?",
+                response_type=[f"{area.name} ({area.id})" for area in area_service.get_areas()],
+            )
+            if result.action == "accept":
+                area_id = int(result.data.split("(")[-1].rstrip(")"))
+
+        if "channel" in missing_properties:
+            result = await ctx.elicit(
+                "Which channel is the sensor connected to?",
+                response_type=[
+                    f"{output} ({channel_id})"
+                    for channel_id, output in OUTPUT_NAMES.items()
+                    if channel_id != 0
+                ],
+            )
+            if result.action == "accept":
+                channel = int(result.data.split("(")[-1].rstrip(")"))
 
     try:
         output_service = OutputService(get_database_session())
@@ -187,7 +211,7 @@ async def update_output(
     ctx: Context,
     output_id: int,
     name: Annotated[
-        str, Field(description="The new name of the output", max_length=Output.NAME_LENGTH)
+        str | None, Field(description="The new name of the output", max_length=Output.NAME_LENGTH)
     ] = None,
     description: Annotated[str | None, "The new description of the output"] = _UNSET,
     channel: Annotated[int | None, "The new channel number for the output"] = _UNSET,
@@ -216,16 +240,29 @@ async def update_output(
     """
 
     if trigger_type == OutputTriggerType.AREA and area_id is None:
-        area_service = AreaService(get_database_session())
-        # TODO: use titled elicit responses once supported in the UI to avoid showing IDs to users
-        result = await ctx.elicit(
-            "Which area is the sensor located in?",
-            response_type=[f"{area.name} ({area.id})" for area in area_service.get_areas()],
-        )
-        if result.action == "accept":
-            area_id = int(result.data.split("(")[-1].rstrip(")"))
+        if uses_guard_elicitation(ctx):
+            configuration = get_guard_input(ctx, "output_update_configuration")
+            if configuration is None:
+                areas = AreaService(get_database_session()).get_areas()
+                return request_guard_input(
+                    "output_update_configuration",
+                    "Select the area for the output.",
+                    {
+                        "area_id": {
+                            "type": "integer",
+                            "oneOf": [{"const": area.id, "title": area.name} for area in areas],
+                        }
+                    },
+                )
+            area_id = configuration.get("area_id")
         else:
-            area_id = None
+            area_service = AreaService(get_database_session())
+            result = await ctx.elicit(
+                "Which area is the sensor located in?",
+                response_type=[f"{area.name} ({area.id})" for area in area_service.get_areas()],
+            )
+            if result.action == "accept":
+                area_id = int(result.data.split("(")[-1].rstrip(")"))
 
     kwargs = {}
     params = {

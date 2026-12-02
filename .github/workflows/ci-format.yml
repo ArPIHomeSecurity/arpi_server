@@ -7,11 +7,13 @@ permissions:
 on:
   pull_request:
     paths:
-      - '**.py'
+      - '**/*.py'
+      - 'uv.lock'
       - '.github/workflows/ci-format.yml'
   push:
     paths:
-      - '**.py'
+      - '**/*.py'
+      - 'uv.lock'
       - '.github/workflows/ci-format.yml'
     branches:
       - 'main'

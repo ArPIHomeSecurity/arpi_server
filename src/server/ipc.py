@@ -18,8 +18,10 @@ from monitor.actions import (
     MonitorRegisterCardCommand,
     MonitorSetClockCommand,
     MonitorSyncClockCommand,
+    MonitorUnpairZigbeeDeviceCommand,
     MonitorUpdateConfigCommand,
     MonitorUpdateKeypadCommand,
+    MonitorZigbeePairingCommand,
     PowerGetStateCommand,
     SendTestEmailCommand,
     SendTestSMSCommand,
@@ -85,6 +87,12 @@ class IPCClient:
 
     def update_configuration(self):
         return self._send_message(MonitorUpdateConfigCommand())
+
+    def zigbee_pairing(self):
+        return self._send_message(MonitorZigbeePairingCommand())
+
+    def zigbee_unpair_device(self, ieee_address: str | None = None):
+        return self._send_message(MonitorUnpairZigbeeDeviceCommand(ieee_address=ieee_address))
 
     def update_keypad(self):
         return self._send_message(MonitorUpdateKeypadCommand())

@@ -9,6 +9,7 @@ from unicodedata import normalize
 
 import paho.mqtt.client as mqtt
 
+from monitor.config.helper import load_config
 from monitor.config.models import (
     MQTTConfigExternalPublish,
     MQTTConfigInternalPublish,
@@ -46,6 +47,21 @@ SENSOR_DEVICE_MAPPING = {
     "Tamper": "tamper",
     "Open": "opening",
     "Break": "glass_break",
+    # Zigbee IAS zone types
+    "Contact": "contact",
+    "Fire": "smoke",
+    "Water": "moisture",
+    "CO": "gas",
+    "Emergency": "safety",
+    "Vibration": "vibration",
+    "Remote": "remote",
+    "Key fob": "key_fob",
+    "Keypad": "keypad",
+    "Warning": "warning",
+    "Glass": "glass_break",
+    "Repeater": "repeater",
+    # Zigbee Occupancy sensor
+    "Occupancy": "occupancy",
 }
 
 CONFIG_SUFFIX = "config"
@@ -177,9 +193,11 @@ class MQTTClient:
         """
         Connect to MQTT broker.
         """
+        if self._client is not None:
+            raise RuntimeError("MQTT client is already connected")
 
-        mqtt_connection = MQTTConnection.load_config()
-        if mqtt_connection is None or not mqtt_connection.enabled:
+        mqtt_connection = load_config(MQTTConnection)
+        if not mqtt_connection.enabled:
             logger.info("MQTT connection is not enabled")
             return
 
@@ -194,10 +212,10 @@ class MQTTClient:
 
         mqtt_config = None
         if mqtt_connection.external:
-            mqtt_config = MQTTConfigExternalPublish.load_config()
+            mqtt_config = load_config(MQTTConfigExternalPublish)
             logger.info("Using external MQTT connection configuration")
         else:
-            mqtt_config = MQTTConfigInternalPublish.load_config()
+            mqtt_config = load_config(MQTTConfigInternalPublish)
             logger.info("Using internal MQTT connection configuration")
 
         username = mqtt_config.username
@@ -206,7 +224,7 @@ class MQTTClient:
             logger.debug(
                 "Using password authentication user: %s password length = %s",
                 username,
-                len(password),
+                len(password or ""),
             )
             try:
                 # FIXME:theoretically self._client should never be None here
@@ -314,9 +332,11 @@ class MQTTClient:
         """
         Close connection to MQTT broker.
         """
-        if self._client is not None:
-            self._client.disconnect()
-            self._client = None
+        client = self._client
+        self._client = None
+        if client is not None:
+            client.disconnect()
+            client.loop_stop()
 
     def _on_connect(self, client, userdata, connect_flags, reason_code, properties):
         """
@@ -349,9 +369,6 @@ class MQTTClient:
             return
 
         logger.info("Disconnected from MQTT broker")
-        if self._client is not None:
-            self._client.disconnect()
-            self._client = None
 
     def _on_message(self, client, userdata, msg: mqtt.MQTTMessage):
         """

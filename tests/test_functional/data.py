@@ -5,6 +5,7 @@ from datetime import datetime
 
 from psycopg2 import ProgrammingError
 from sqlalchemy import Integer, text
+from zigpy.zcl.clusters.security import IasZone
 
 from monitor.config.models import (
     GSMConfig,
@@ -31,6 +32,7 @@ from utils.models import (
     SensorEOLCount,
     SensorType,
     User,
+    ZigbeeDevice,
     Zone,
     metadata,
 )
@@ -73,6 +75,7 @@ def cleanup_database():
         session.execute(Disarm.__table__.delete())
         session.execute(Arm.__table__.delete())
         session.execute(Alert.__table__.delete())
+        session.execute(Option.__table__.delete())
         session.commit()
 
         _reset_sequences(session)
@@ -84,11 +87,29 @@ def cleanup_database():
 
 
 def _create_sensor_types(session):
+    # cleanup existing sensor types
+    session.execute(SensorType.__table__.delete())
+    session.commit()
+
+    # create new sensor types
     sensor_types = {
-        "Motion": SensorType(1, name="Motion", description="Detect motion"),
-        "Tamper": SensorType(2, name="Tamper", description="Detect sabotage"),
-        "Open": SensorType(3, name="Open", description="Detect opening"),
-        "Break": SensorType(4, name="Break", description="Detect glass break"),
+        "Motion": SensorType(id=1, name="Motion", description="Detect motion"),
+        "Tamper": SensorType(id=2, name="Tamper", description="Detect sabotage"),
+        "Open": SensorType(id=3, name="Open", description="Detect opening"),
+        "Break": SensorType(id=4, name="Break", description="Detect glass break"),
+        "Contact": SensorType(id=5, name="Contact", description="IAS Zone contact switch"),
+        "Fire": SensorType(id=6, name="Fire", description="IAS Zone fire sensor"),
+        "Water": SensorType(id=7, name="Water", description="IAS Zone water sensor"),
+        "CO": SensorType(id=8, name="CO", description="IAS Zone carbon monoxide sensor"),
+        "Emergency": SensorType(id=9, name="Emergency", description="IAS Zone emergency device"),
+        "Vibration": SensorType(id=10, name="Vibration", description="IAS Zone vibration sensor"),
+        "Remote": SensorType(id=11, name="Remote", description="IAS Zone remote control"),
+        "Key fob": SensorType(id=12, name="Key fob", description="IAS Zone key fob"),
+        "Keypad": SensorType(id=13, name="Keypad", description="IAS Zone keypad"),
+        "Warning": SensorType(id=14, name="Warning", description="IAS Zone warning device"),
+        "Glass": SensorType(id=15, name="Glass", description="IAS Zone glass break sensor"),
+        "Repeater": SensorType(id=16, name="Repeater", description="IAS Zone security repeater"),
+        "Occupancy": SensorType(id=17, name="Occupancy", description="IAS Zone occupancy sensor"),
     }
     session.add_all(sensor_types.values())
     logger.info(" - Created sensor types")
@@ -173,97 +194,141 @@ def _create_users(session) -> dict:
     return {"admin": admin_user, "user": user}
 
 
-def create_zones(session, delay: int = 3) -> dict:
-    tamper = Zone(
-        name="Tamper",
-        disarmed_delay=0,
-        away_alert_delay=0,
-        stay_alert_delay=0,
-        description="Sabotage alert",
-    )
-    no_delay = Zone(
-        name="Away/stay",
-        away_arm_delay=0,
-        stay_arm_delay=0,
-        away_alert_delay=0,
-        stay_alert_delay=0,
-        description="Alert when armed AWAY or STAY",
-    )
-    delayed = Zone(
-        name="Away/stay delayed",
-        away_arm_delay=delay,
-        stay_arm_delay=delay,
-        away_alert_delay=delay,
-        stay_alert_delay=delay,
-        description="Alert delayed when armed AWAY or STAY",
-    )
-    away_delayed = Zone(
-        name="Away delayed",
-        away_arm_delay=delay,
-        away_alert_delay=delay,
-        description="Alert delayed when armed AWAY",
-    )
-    stay_delayed = Zone(
-        name="Stay delayed",
-        stay_arm_delay=delay,
-        stay_alert_delay=delay,
-        description="Alert delayed when armed STAY",
-    )
-    stay = Zone(
-        name="Stay",
-        stay_arm_delay=None,
-        stay_alert_delay=None,
-        description="No alert when armed STAY",
-    )
-    session.add_all([tamper, no_delay, no_delay, delayed, away_delayed, stay_delayed, stay])
-    logger.info(" - Created zones")
-    return {
-        "tamper": tamper,
-        "no_delay": no_delay,
-        "delayed": delayed,
-        "away_delayed": away_delayed,
-        "stay_delayed": stay_delayed,
-        "stay": stay,
+def _create_zones(session, delay: int = 3) -> dict[str, Zone]:
+    zones = {
+        "tamper": Zone(
+            name="Tamper",
+            disarmed_delay=0,
+            away_alert_delay=0,
+            stay_alert_delay=0,
+            description="Sabotage alert",
+        ),
+        "no_delay": Zone(
+            name="Away/stay",
+            away_arm_delay=0,
+            stay_arm_delay=0,
+            away_alert_delay=0,
+            stay_alert_delay=0,
+            description="Alert when armed AWAY or STAY",
+        ),
+        "delayed": Zone(
+            name="Away/stay delayed",
+            away_arm_delay=delay,
+            stay_arm_delay=delay,
+            away_alert_delay=delay,
+            stay_alert_delay=delay,
+            description="Alert delayed when armed AWAY or STAY",
+        ),
+        "away_delayed": Zone(
+            name="Away delayed",
+            away_arm_delay=delay,
+            away_alert_delay=delay,
+            description="Alert delayed when armed AWAY",
+        ),
+        "stay_delayed": Zone(
+            name="Stay delayed",
+            stay_arm_delay=delay,
+            stay_alert_delay=delay,
+            description="Alert delayed when armed STAY",
+        ),
+        "stay": Zone(
+            name="Stay",
+            stay_arm_delay=None,
+            stay_alert_delay=None,
+            description="No alert when armed STAY",
+        ),
     }
+    session.add_all(zones.values())
+    logger.info(" - Created zones")
+    return zones
 
 
-def create_sensors(session, sensor_types, area, zones):
-    s1 = Sensor(
-        channel=0,
-        channel_type=ChannelTypes.NORMAL,
-        sensor_contact_type=SensorContactTypes.NC,
-        sensor_eol_count=SensorEOLCount.SINGLE,
-        sensor_type=sensor_types["Motion"],
-        area=area,
-        zone=zones[0],
-        name="Room 1",
-        description="Test room 1 movement sensor",
-        silent_alert=True,
-    )
-    s2 = Sensor(
-        channel=1,
-        channel_type=ChannelTypes.NORMAL,
-        sensor_contact_type=SensorContactTypes.NC,
-        sensor_eol_count=SensorEOLCount.SINGLE,
+def _create_sensors(session, sensor_types, area, zone_1, zone_2, zone_tamper) -> dict[str, Sensor]:
+    sensors = {
+        "Room 1": Sensor(
+            channel=0,  # CH01
+            channel_type=ChannelTypes.NORMAL,
+            sensor_contact_type=SensorContactTypes.NC,
+            sensor_eol_count=SensorEOLCount.SINGLE,
+            sensor_type=sensor_types["Motion"],
+            area=area,
+            zone=zone_1,
+            name="Room 1",
+            description="Test room 1 movement sensor",
+            silent_alert=True,
+        ),
+        "Room 2": Sensor(
+            channel=1,  # CH02
+            channel_type=ChannelTypes.NORMAL,
+            sensor_contact_type=SensorContactTypes.NO,
+            sensor_eol_count=SensorEOLCount.SINGLE,
+            sensor_type=sensor_types["Open"],
+            area=area,
+            zone=zone_2,
+            name="Room 2",
+            description="Test room 2 door sensor",
+        ),
+        "Tamper": Sensor(
+            channel=2,  # CH03
+            channel_type=ChannelTypes.NORMAL,
+            sensor_type=sensor_types["Tamper"],
+            sensor_contact_type=SensorContactTypes.NC,
+            sensor_eol_count=SensorEOLCount.SINGLE,
+            area=area,
+            zone=zone_tamper,
+            name="Tamper",
+            description="Sabotage wire",
+        ),
+    }
+    session.add_all(sensors.values())
+    logger.info(" - Created sensors")
+    return sensors
+
+
+def _create_zigbee_devices(session) -> dict[str, ZigbeeDevice]:
+    unique_id = "11:22:33:44:55:66:77:88-1-1280"
+    entity_id = f"binary_sensor/{unique_id}"
+    devices = {
+        "X001": ZigbeeDevice(
+            ieee_address="11:22:33:44:55:66:77:88",
+            name="Zigbee Contact Sensor",
+            metadata={
+                "entities": [
+                    {
+                        "entityId": entity_id,
+                        "uniqueId": unique_id,
+                        "platform": "binary_sensor",
+                        "name": "Contact",
+                        "cluster": IasZone.name,
+                        "attribute": IasZone.AttributeDefs.zone_status.name,
+                        "deviceClass": "opening",
+                        "value": False,
+                        "available": True,
+                    },
+                ]
+            },
+        )
+    }
+    session.add_all(devices.values())
+    session.flush()
+    logger.info(" - Created Zigbee devices")
+    return devices
+
+
+def _create_zigbee_sensor(session, sensor_types, zigbee_devices, area, zones) -> Sensor:
+    zigbee_sensor = Sensor(
+        channel=None,
+        zigbee_device_id=zigbee_devices["X001"].id,
+        zigbee_entity_id="binary_sensor/11:22:33:44:55:66:77:88-1-1280",
         sensor_type=sensor_types["Open"],
         area=area,
-        zone=zones[1],
-        name="Room 2",
-        description="Test room 2 door sensor",
+        zone=zones["no_delay"],
+        name="Zigbee Door",
+        description="Test Zigbee contact sensor",
     )
-    s3 = Sensor(
-        channel=2,
-        channel_type=ChannelTypes.NORMAL,
-        sensor_type=sensor_types["Tamper"],
-        sensor_contact_type=SensorContactTypes.NC,
-        sensor_eol_count=SensorEOLCount.SINGLE,
-        area=area,
-        zone=zones[2],
-        name="Tamper",
-        description="Sabotage wire",
-    )
-    session.add_all([s1, s2, s3])
-    logger.info(" - Created sensors")
+    session.add(zigbee_sensor)
+    logger.info(" - Created Zigbee device and contact sensor")
+    return zigbee_sensor
 
 
 def clear_database():
@@ -299,16 +364,37 @@ def create_test_no_delay_v2():
         session.add(area)
         logger.info(" - Created area")
 
-        zones = create_zones(session)
-        create_sensors(
-            session, sensor_types, area, [zones["no_delay"], zones["no_delay"], zones["tamper"]]
+        zones = _create_zones(session)
+        _create_sensors(
+            session, sensor_types, area, zones["no_delay"], zones["no_delay"], zones["tamper"]
         )
 
+        zigbee_devices = _create_zigbee_devices(session)
+        _create_zigbee_sensor(session, sensor_types, zigbee_devices, area, zones)
+
         session.commit()
-        engine = session.get_bind()
-        session.close()
-        engine.dispose()
         logger.info("Database setup is complete")
+
+
+def create_test_v3_zigbee():
+    """Create a v3 test setup with one double-EOL wired sensor."""
+    with create_database_session() as session:
+        _create_users(session)
+        _create_options(session)
+        sensor_types = _create_sensor_types(session)
+
+        area = Area(name="House")
+        session.add(area)
+        zones = _create_zones(session)
+        _create_sensors(
+            session, sensor_types, area, zones["no_delay"], zones["no_delay"], zones["tamper"]
+        )
+
+        zigbee_devices = _create_zigbee_devices(session)
+        _create_zigbee_sensor(session, sensor_types, zigbee_devices, area, zones)
+
+        session.commit()
+        logger.info("Error-state test database setup is complete")
 
 
 def create_test_outputs_v2():
@@ -323,10 +409,12 @@ def create_test_outputs_v2():
         area = Area(name="House")
         session.add(area)
 
-        zones = create_zones(session)
-        create_sensors(
-            session, sensor_types, area, [zones["no_delay"], zones["no_delay"], zones["tamper"]]
+        zones = _create_zones(session)
+        _create_sensors(
+            session, sensor_types, area, zones["no_delay"], zones["no_delay"], zones["tamper"]
         )
+        zigbee_devices = _create_zigbee_devices(session)
+        _create_zigbee_sensor(session, sensor_types, zigbee_devices, area, zones)
         session.commit()
 
         session.add_all(
@@ -392,9 +480,9 @@ def create_test_two_areas_v2():
         session.add_all([house, garage])
         logger.info(" - Created areas")
 
-        zones = create_zones(session)
-        create_sensors(
-            session, sensor_types, house, [zones["no_delay"], zones["no_delay"], zones["tamper"]]
+        zones = _create_zones(session)
+        _create_sensors(
+            session, sensor_types, house, zones["no_delay"], zones["no_delay"], zones["tamper"]
         )
 
         session.add(
@@ -411,6 +499,8 @@ def create_test_two_areas_v2():
             )
         )
         logger.info(" - Created garage sensor")
+        zigbee_devices = _create_zigbee_devices(session)
+        _create_zigbee_sensor(session, sensor_types, zigbee_devices, house, zones)
 
         session.commit()
         engine = session.get_bind()
@@ -434,9 +524,9 @@ def create_test_two_areas_with_delay_v2():
         session.add_all([house, garage])
         logger.info(" - Created areas")
 
-        zones = create_zones(session)
-        create_sensors(
-            session, sensor_types, house, [zones["delayed"], zones["delayed"], zones["tamper"]]
+        zones = _create_zones(session)
+        _create_sensors(
+            session, sensor_types, house, zones["delayed"], zones["delayed"], zones["tamper"]
         )
 
         session.add(
@@ -453,6 +543,8 @@ def create_test_two_areas_with_delay_v2():
             )
         )
         logger.info(" - Created garage sensor")
+        zigbee_devices = _create_zigbee_devices(session)
+        _create_zigbee_sensor(session, sensor_types, zigbee_devices, house, zones)
 
         session.commit()
         engine = session.get_bind()
@@ -478,9 +570,9 @@ def create_test_colliding_areas_v2():
         session.add_all([backyard, Area(name="A B"), Area(name="A.B"), system])
         logger.info(" - Created areas")
 
-        zones = create_zones(session)
-        create_sensors(
-            session, sensor_types, backyard, [zones["no_delay"], zones["no_delay"], zones["tamper"]]
+        zones = _create_zones(session)
+        _create_sensors(
+            session, sensor_types, backyard, zones["no_delay"], zones["no_delay"], zones["tamper"]
         )
 
         # the colliding area needs a sensor as well, an area without sensors cannot be armed
@@ -497,6 +589,9 @@ def create_test_colliding_areas_v2():
                 description="Test movement sensor in the colliding area",
             )
         )
+
+        zigbee_devices = _create_zigbee_devices(session)
+        _create_zigbee_sensor(session, sensor_types, zigbee_devices, backyard, zones)
 
         session.commit()
         engine = session.get_bind()
@@ -519,10 +614,12 @@ def create_test_no_delay_v2_armed():
         session.add(area)
         logger.info(" - Created area")
 
-        zones = create_zones(session)
-        create_sensors(
-            session, sensor_types, area, [zones["no_delay"], zones["no_delay"], zones["tamper"]]
+        zones = _create_zones(session)
+        _create_sensors(
+            session, sensor_types, area, zones["no_delay"], zones["no_delay"], zones["tamper"]
         )
+        zigbee_devices = _create_zigbee_devices(session)
+        _create_zigbee_sensor(session, sensor_types, zigbee_devices, area, zones)
 
         arm = Arm(arm_type=ArmStates.AWAY, time=datetime.now().astimezone(), user=users["admin"])
         session.add(arm)
@@ -547,10 +644,13 @@ def create_test_with_delay_v2():
         session.add(area)
         logger.info(" - Created area")
 
-        zones = create_zones(session)
-        create_sensors(
-            session, sensor_types, area, [zones["delayed"], zones["delayed"], zones["tamper"]]
+        zones = _create_zones(session)
+        _create_sensors(
+            session, sensor_types, area, zones["delayed"], zones["delayed"], zones["tamper"]
         )
+
+        zigbee_devices = _create_zigbee_devices(session)
+        _create_zigbee_sensor(session, sensor_types, zigbee_devices, area, zones)
 
         session.commit()
         engine = session.get_bind()

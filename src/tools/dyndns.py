@@ -3,10 +3,12 @@ import logging
 from dataclasses import asdict
 from ipaddress import ip_address
 from time import sleep, time
+from types import SimpleNamespace
 
 import requests
 from noipy.main import execute_update
 
+from monitor.config.helper import load_config
 from monitor.config.models import DyndnsConfig
 from utils.constants import LOG_SC_DYNDNS
 from utils.dictionary import filter_keys
@@ -60,7 +62,7 @@ class DynDns:
         Update the IP address at DNSprovider if it's necessary.
         :param force: force the update
         """
-        dyndns_config = DyndnsConfig.load_config()
+        dyndns_config = load_config(DyndnsConfig)
         if not dyndns_config.provider:
             logger.info("No dynamic dns provider found")
             return False
@@ -107,17 +109,17 @@ class DynDns:
         :param noip_config: dictionary of settings (provider, username, password, hostname, ip)
         """
 
-        class Arguments:
-            pass
-
-        args = Arguments()
-        args.store = False
+        args = SimpleNamespace(
+            store=False,
+            provider=noip_config.provider,
+            usertoken=noip_config.username,
+            password=noip_config.password,
+            hostname=noip_config.hostname,
+            ip=noip_config.ip,
+            config=None,
+            url=None,
+        )
         try:
-            args.provider = noip_config.provider
-            args.usertoken = noip_config.username
-            args.password = noip_config.password
-            args.hostname = noip_config.hostname
-            args.ip = noip_config.ip
             return execute_update(args)
         except KeyError as key_error:
             logger.error("Failed to update NOIP provider! (%s)", key_error)
@@ -130,7 +132,7 @@ class DynDns:
         Wait for the update to be finished.
         :param timeout: timeout in seconds
         """
-        dyndns_config = DyndnsConfig.load_config()
+        dyndns_config = load_config(DyndnsConfig)
         if not dyndns_config.provider:
             logger.info("No dynamic dns provider found")
             return False

@@ -3,7 +3,7 @@
 ## General Project Description
 ArPI Server is the Python backend for the ArPI home security system on Raspberry Pi.
 It provides REST APIs, monitoring workflows, and MCP integration.
-Main stack: Python 3.11, Flask, FastMCP, PostgreSQL, MQTT.
+Main stack: Python 3.12+, Flask, FastMCP, PostgreSQL, MQTT.
 
 ## General Architecture
 - src/server: core HTTP API, auth, DB access, business logic.
@@ -13,7 +13,7 @@ Main stack: Python 3.11, Flask, FastMCP, PostgreSQL, MQTT.
 - tests: pytest suites for startup, arm/disarm, helpers, fixtures.
 
 ## How To Run Locally
-Prerequisites: Python 3.11, uv, Task, Docker.
+Prerequisites: Python 3.12+, uv, Task, Docker.
 
 1. Install dependencies:
    uv sync --group=dev --extra=simulator
@@ -27,7 +27,7 @@ Prerequisites: Python 3.11, uv, Task, Docker.
 
 ## Execute The Tests
 Run all tests:
-uv run pytest -v
+uv run --env-file .env.pytest pytest -v
 
 Useful variants:
 - task test:all
@@ -35,3 +35,7 @@ Useful variants:
 - task test:all -- -k <test-filter>
 - task test:debug -- -k <test-filter>
 
+# Notes
+
+* When executing commands in the project always use the `uv` command (with .env loaded) or `task` command to ensure the correct environment and dependencies are used.
+* The `uv` command ensures that the Python environment is correctly set up with the necessary dependencies for development and testing.

@@ -17,6 +17,8 @@ from utils.constants import (
     MONITOR_SYNC_CLOCK,
     MONITOR_UPDATE_CONFIG,
     MONITOR_UPDATE_KEYPAD,
+    MONITOR_ZIGBEE_PAIRING,
+    MONITOR_ZIGBEE_UNPAIR,
     MONITORING_ALERT,
     MONITORING_ALERT_DELAY,
     MONITORING_SABOTAGE,
@@ -37,6 +39,17 @@ class MonitorStopCommand:
 @dataclass(frozen=True)
 class MonitorUpdateConfigCommand:
     action: str = MONITOR_UPDATE_CONFIG
+
+
+@dataclass(frozen=True)
+class MonitorZigbeePairingCommand:
+    action: str = MONITOR_ZIGBEE_PAIRING
+
+
+@dataclass(frozen=True)
+class MonitorUnpairZigbeeDeviceCommand:
+    action: str = MONITOR_ZIGBEE_UNPAIR
+    ieee_address: str | None = None
 
 
 @dataclass(frozen=True)
@@ -196,6 +209,7 @@ MonitorCommand = (
     | MonitoringSabotageCommand
     | UpdateSecureConnectionCommand
     | MonitorGetStateCommand
+    | MonitorZigbeePairingCommand
     | PowerGetStateCommand
     | UpdateSSHCommand
     | SendTestEmailCommand
@@ -239,6 +253,8 @@ _ACTION_TO_CLASS = {
     SEND_TEST_SYREN: SendTestSyrenCommand,
     MONITOR_SYNC_CLOCK: MonitorSyncClockCommand,
     MONITOR_SET_CLOCK: MonitorSetClockCommand,
+    MONITOR_ZIGBEE_PAIRING: MonitorZigbeePairingCommand,
+    MONITOR_ZIGBEE_UNPAIR: MonitorUnpairZigbeeDeviceCommand,
 }
 
 

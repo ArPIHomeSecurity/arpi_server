@@ -6,7 +6,7 @@ from dateutil.tz.tz import tzlocal
 from flask import current_app, jsonify, request
 from flask.blueprints import Blueprint
 from jose import jwt
-from sqlalchemy import inspect
+from sqlalchemy import inspect, select
 
 from server.database import db
 from server.decorators import (
@@ -29,7 +29,8 @@ user_blueprint = Blueprint("user", __name__)
 @authenticated(role=ROLE_USER)
 @restrict_host
 def get_users():
-    return jsonify([i.serialized for i in db.session.query(User).order_by(User.role).all()])
+    users = db.session.scalars(select(User).order_by(User.role)).all()
+    return jsonify([user.serialized for user in users])
 
 
 @user_blueprint.route("/api/users", methods=["POST"])
@@ -62,7 +63,7 @@ def user(user_id, request_user_id=None, requester_role=None):
     ):
         return jsonify({"error": "Unauthorized"}), 401
 
-    db_user: User = db.session.query(User).get(user_id)
+    db_user: User = db.session.get(User, user_id)
     if not db_user:
         return jsonify({"error": "User not found"}), 404
 
@@ -93,10 +94,13 @@ def user(user_id, request_user_id=None, requester_role=None):
             del user_data["newAccessCode"]
             del user_data["oldAccessCode"]
 
-        if "role" in user_data and user_data["role"] != db_user.role:
+        if (
+            "role" in user_data
+            and user_data["role"] != db_user.role
+            and requester_role != ROLE_ADMIN
+        ):
             # only admin can change roles
-            if requester_role != ROLE_ADMIN:
-                return jsonify({"error": "Cannot change user role"}), 403
+            return jsonify({"error": "Cannot change user role"}), 403
 
         current_app.logger.debug("Updating user %s", db_user)
         if not db_user.update(request.json):
@@ -112,7 +116,7 @@ def user(user_id, request_user_id=None, requester_role=None):
 @authenticated()
 @restrict_host
 def delete_user(user_id):
-    db_user: User = db.session.query(User).get(user_id)
+    db_user: User = db.session.get(User, user_id)
     if not db_user:
         return jsonify({"error": "User not found"}), 404
 
@@ -125,7 +129,7 @@ def delete_user(user_id):
 @registered
 @restrict_host
 def get_user_name(user_id):
-    db_user: User = db.session.query(User).get(user_id)
+    db_user: User = db.session.get(User, user_id)
     return jsonify(db_user.name)
 
 
@@ -149,7 +153,7 @@ def registration_code(user_id):
         return jsonify({"error": "Unauthorized"}), 401
 
     if request.method == "GET":
-        db_user: User = db.session.query(User).get(user_id)
+        db_user: User = db.session.get(User, user_id)
         if db_user:
             if db_user.registration_code:
                 return jsonify({"error": "Already has registration code"}), 400
@@ -161,7 +165,7 @@ def registration_code(user_id):
 
         return jsonify({"error": "User not found"}), 404
     elif request.method == "DELETE":
-        db_user: User = db.session.query(User).get(user_id)
+        db_user: User = db.session.get(User, user_id)
         if db_user:
             db_user.registration_code = None
             db_user.registration_expiry = None
@@ -186,7 +190,7 @@ def register_device():
     )
 
     if request.json["registration_code"]:
-        users = db.session.query(User).all()
+        users = db.session.scalars(select(User)).all()
         db_user = None
         for tmp_user in users:
             if tmp_user.check_registration_code(request.json["registration_code"]):
@@ -236,7 +240,7 @@ def authenticate():
     device_token = jwt.decode(
         request.json["device_token"], os.environ.get("SECRET"), algorithms="HS256"
     )
-    db_user: User = db.session.query(User).get(device_token["user_id"])
+    db_user: User = db.session.get(User, device_token["user_id"])
     if db_user:
         if db_user.check_access_code(request.json["access_code"]):
             # check if anything changed that needs to be saved
@@ -256,7 +260,7 @@ def authenticate():
             )
     elif not db_user:
         sleep(2)
-        current_app.logger.warning("Invalid user id %s", device_token["user_id"])
+        current_app.logger.warning("Unknown user id: %s", device_token["user_id"])
         return jsonify({"error": "invalid user id"}), 400
 
     sleep(2)
@@ -277,7 +281,7 @@ def get_mcp_token(user_id: int):
     ttl = int(request.args.get("ttl", 0))
     requester_role = request.environ.get("requester_role")
     if requester_role == ROLE_ADMIN:
-        db_user: User = db.session.query(User).get(user_id)
+        db_user: User = db.session.get(User, user_id)
         if not db_user:
             return jsonify({"error": "User not found"}), 404
 
@@ -305,7 +309,7 @@ def has_mcp_token(user_id: int):
     """
     requester_role = request.environ.get("requester_role")
     if requester_role == ROLE_ADMIN:
-        db_user: User = db.session.query(User).get(user_id)
+        db_user: User = db.session.get(User, user_id)
         if not db_user:
             return jsonify({"error": "User not found"}), 404
 
@@ -323,7 +327,7 @@ def remove_mcp_token(user_id: int):
     """
     requester_role = request.environ.get("requester_role")
     if requester_role == ROLE_ADMIN:
-        db_user: User = db.session.query(User).get(user_id)
+        db_user: User = db.session.get(User, user_id)
         if not db_user:
             return jsonify({"error": "User not found"}), 404
 
@@ -338,9 +342,9 @@ def remove_mcp_token(user_id: int):
 @authenticated(role=ROLE_USER)
 @restrict_host
 def register_card(user_id):
-    for db_user in db.session.query(User).all():
+    for db_user in db.session.scalars(select(User)):
         db_user.card_registration_expiry = None
-    db_user: User = db.session.query(User).get(user_id)
+    db_user: User = db.session.get(User, user_id)
     db_user.set_card_registration()
     db.session.commit()
 
@@ -349,7 +353,7 @@ def register_card(user_id):
 
 @user_blueprint.route("/api/user/<int:user_id>/cards", methods=["GET"])
 def cards(user_id):
-    db_user: User = db.session.query(User).get(user_id)
+    db_user: User = db.session.get(User, user_id)
     return jsonify([i.serialized for i in db_user.cards])
 
 
@@ -357,7 +361,7 @@ def cards(user_id):
 @authenticated(ROLE_ADMIN)
 @restrict_host
 def has_ssh_key(user_id):
-    db_user: User = db.session.query(User).get(user_id)
+    db_user: User = db.session.get(User, user_id)
     if db_user:
         key_manager = SSHKeyManager()
         key_name = SSHKeyManager.get_key_name(db_user.id, db_user.name)
@@ -372,7 +376,7 @@ def has_ssh_key(user_id):
 @authenticated(ROLE_ADMIN)
 @restrict_host
 def delete_ssh_key(user_id):
-    db_user: User = db.session.query(User).get(user_id)
+    db_user: User = db.session.get(User, user_id)
     if db_user:
         key_manager = SSHKeyManager()
         key_name = SSHKeyManager.get_key_name(db_user.id, db_user.name)
@@ -387,7 +391,7 @@ def delete_ssh_key(user_id):
 @authenticated(ROLE_ADMIN)
 @restrict_host
 def generate_ssh_key(user_id):
-    db_user: User = db.session.query(User).get(user_id)
+    db_user: User = db.session.get(User, user_id)
     if db_user:
         key_manager = SSHKeyManager()
         key_name = SSHKeyManager.get_key_name(db_user.id, db_user.name)
@@ -410,7 +414,7 @@ def generate_ssh_key(user_id):
 @authenticated(ROLE_ADMIN)
 @restrict_host
 def set_public_key(user_id):
-    db_user: User = db.session.query(User).get(user_id)
+    db_user: User = db.session.get(User, user_id)
     if db_user:
         key_manager = SSHKeyManager()
         key_name = SSHKeyManager.get_key_name(db_user.id, db_user.name)

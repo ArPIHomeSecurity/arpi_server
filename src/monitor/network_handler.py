@@ -118,8 +118,8 @@ class NetworkHandler(Thread):
                 check=True,
             )
             return result.stdout.split("via ")[1].split(" ")[0]
-        except (IndexError, subprocess.SubprocessError):
-            logger.error("Failed to determine the default gateway")
+        except (IndexError, subprocess.SubprocessError) as error:
+            logger.error("Failed to determine the default gateway: %s", error)
             return None
 
     @staticmethod

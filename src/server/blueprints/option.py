@@ -5,6 +5,7 @@ from dataclasses import asdict
 
 from flask import Response, jsonify, request
 from flask.blueprints import Blueprint
+from sqlalchemy import select
 
 from monitor.config.models import (
     AlertSensitivityConfig,
@@ -22,6 +23,7 @@ from monitor.config.models import (
     SSHConfig,
     SubscriptionsConfig,
     SyrenConfig,
+    ZigbeeCoordinatorConfig,
 )
 from server.database import db
 from server.decorators import authenticated, restrict_host
@@ -37,6 +39,7 @@ from server.services.option import (
     SSHService,
     SubscriptionsService,
     SyrenService,
+    ZigbeeService,
 )
 from server.tools import process_ipc_response
 from tools.certbot import Certbot
@@ -49,6 +52,10 @@ config_blueprint = Blueprint("configuration", __name__)
 @authenticated()
 @restrict_host
 def option_get(option_name, section) -> Response:
+    """
+    Get the configuration option by name and section.
+    If the option is not found, return 404.
+    """
     value = None
     if option_name == SyrenConfig.OPTION_NAME and section == SyrenConfig.SECTION_NAME:
         value = asdict(SyrenService(db.session).get_syren_config())
@@ -98,6 +105,11 @@ def option_get(option_name, section) -> Response:
         value = asdict(DyndnsService(db.session).get_dyndns_config())
     elif option_name == LocationConfig.OPTION_NAME and section == LocationConfig.SECTION_NAME:
         value = asdict(LocationConfigService(db.session).get_location_config())
+    elif (
+        option_name == ZigbeeCoordinatorConfig.OPTION_NAME
+        and section == ZigbeeCoordinatorConfig.SECTION_NAME
+    ):
+        value = asdict(ZigbeeService(db.session).get_zigbee_coordinator_config())
 
     if value is not None:
         return jsonify(
@@ -108,7 +120,9 @@ def option_get(option_name, section) -> Response:
             }
         )
 
-    db_option = db.session.query(Option).filter_by(name=option_name, section=section).first()
+    db_option = db.session.scalar(
+        select(Option).where(Option.name == option_name, Option.section == section)
+    )
     return jsonify(db_option.serialized) if db_option else jsonify(None), 404
 
 
@@ -116,8 +130,10 @@ def option_get(option_name, section) -> Response:
 @authenticated()
 @restrict_host
 def option_put(option_name, section) -> Response:
-    # handle syren configuration separately
-    # we will move all the other options to services later
+    """
+    Update the configuration option by name and section.
+    If the option is not found, create a new one.
+    """
     if option_name == SyrenConfig.OPTION_NAME and section == SyrenConfig.SECTION_NAME:
         syren_service = SyrenService(db.session)
         syren_service.set_syren_config(SyrenConfig(**request.json))
@@ -169,9 +185,18 @@ def option_put(option_name, section) -> Response:
         location_service = LocationConfigService(db.session)
         location_service.set_location_config(LocationConfig(**request.json))
         return ""
+    elif (
+        option_name == ZigbeeCoordinatorConfig.OPTION_NAME
+        and section == ZigbeeCoordinatorConfig.SECTION_NAME
+    ):
+        zigbee_service = ZigbeeService(db.session)
+        zigbee_service.set_zigbee_coordinator_config(ZigbeeCoordinatorConfig(**request.json))
+        return ""
 
     # handle other options
-    db_option = db.session.query(Option).filter_by(name=option_name, section=section).first()
+    db_option = db.session.scalar(
+        select(Option).where(Option.name == option_name, Option.section == section)
+    )
     if not db_option:
         # create the new option
         db_option = Option(name=option_name, section=section, value="")
@@ -181,9 +206,8 @@ def option_put(option_name, section) -> Response:
     changed = db_option.update_value(request.json)
     db.session.commit()
 
-    if option_name == "notifications":
-        if changed:
-            return process_ipc_response(IPCClient().update_configuration())
+    if option_name == "notifications" and changed:
+        return process_ipc_response(IPCClient().update_configuration())
     return ""
 
 
@@ -287,7 +311,9 @@ def public_access():
 
 @config_blueprint.route("/api/config/installation", methods=["GET"])
 def get_installation():
-    dyndns = db.session.query(Option).filter_by(name="network", section="dyndns").first()
+    dyndns = db.session.scalar(
+        select(Option).where(Option.name == "network", Option.section == "dyndns")
+    )
 
     if dyndns:
         dyndns = json.loads(dyndns.value)

@@ -50,16 +50,18 @@ tasks:
     desc: Start the database
     cmds:
       - docker volume create argus-database
+      - uv run --env-file .env -- sh -c 'mkdir -p $(dirname "$DB_HOST")'
       - cmd: |
-          docker start argus-database || docker run -d -it \
+          docker start argus-database || uv run --env-file .env -- sh -c \
+          'docker run -d -it \
             --name argus-database \
             -p 127.0.0.1:5432:5432 \
-            -v /var/run/postgresql:/var/run/postgresql \
+            -v "$DB_HOST:/var/run/postgresql" \
             -v argus-database:/var/lib/postgresql/data \
             -e POSTGRES_USER=argus \
             -e POSTGRES_PASSWORD=argus1 \
             -e POSTGRES_DB=argus \
-            postgres:15
+            postgres:15'
 
   start:mqtt:
     desc: Start the MQTT broker
@@ -72,41 +74,38 @@ tasks:
             -p 127.0.0.1:9001:9001 \
             -v {{.TASKFILE_DIR}}/scripts/mosquitto/mosquitto.dev.conf:/mosquitto/config/mosquitto.conf:ro \
             -v argus-mqtt:/mosquitto/data/ \
+            -v argus-mqtt:/mosquitto/log/ \
             eclipse-mosquitto
 
   start:server:
     desc: Start the server
-    cmds:
-      - |
-        export $(grep -v '^#' .env | xargs)
-        uv run flask --debug --app server run --host=0.0.0.0 --port=8080
+    cmds: 
+      - uv run --env-file .env flask --debug --app server run --host=0.0.0.0 --port=8080
 
   start:mcp:
     desc: Start the MCP server
     cmds:
-      - |
-        export $(grep -v '^#' .env | xargs)
-        uv run fastmcp run src/mcp_server/__init__.py:main_mcp --transport sse --port 7000 --no-reload
+      - uv run --env-file .env fastmcp run src/mcp_server/__init__.py:main_mcp --transport sse --port 7000 --no-reload
 
   start:monitor:
     desc: Start the monitor
     cmds:
-      - |
-        export $(grep -v '^#' .env | xargs)
-        uv run flask --app monitor.service:create_app run --no-reload --host=0.0.0.0 --port=8081
+      - uv run --env-file .env flask --app monitor.service:create_app run --no-reload --host=0.0.0.0 --port=8081
 
   start:simulator:
     desc: Start the simulator
     cmds:
-      # loads .env before running the simulator
-      - |
-        export $(grep -v '^#' .env | xargs)
-        uv run textual run --dev ./src/bin/simulator.py
+      - uv run --env-file .env textual run --port 8089 --dev ./src/bin/simulator_cli.py
+
+  start:simulator:console:
+    desc: Start the simulator console interface
+    cmds:
+      - uv run --env-file .env textual console --port 8089 -x SYSTEM -x EVENT -x DEBUG
 
   start:simulator:web:
     desc: Start the simulator web interface
     cmds:
-      - uv run textual serve --dev -p 8888 ./src/bin/simulator.py
+      - uv run --env-file .env textual serve --dev -p 8888 ./src/bin/simulator_cli.py
 
   start:mcp-inspector:
     desc: Start the MCP Inspector
@@ -162,12 +161,20 @@ tasks:
             nginx
 
   test:all:
-    deps: [test:unit, test:functional]
+    desc: Run all tests
+    cmd: |
+      uv run --env-file .env.pytest pytest tests \
+        -v \
+        --junitxml=junit.xml \
+        --cov=src \
+        --cov-report=xml \
+        --cov-report=term \
+        {{.CLI_ARGS}}
 
   test:debug:
     desc: Run tests in debug mode
     cmd: |
-      uv run pytest \
+      uv run --env-file .env.pytest pytest \
         -vv \
         --setup-show \
         --maxfail=1 \
@@ -176,7 +183,7 @@ tasks:
   test:unit:
     desc: Run unit tests
     cmd: |
-      uv run pytest tests/test_unit \
+      uv run --env-file .env.pytest pytest tests/test_unit \
         -v \
         --junitxml=junit.xml \
         --cov=src \
@@ -187,7 +194,7 @@ tasks:
   test:functional:
     desc: Run functional tests
     cmd: |
-      uv run pytest tests/test_functional \
+      uv run --env-file .env.pytest pytest tests/test_functional \
         -v \
         --junitxml=junit.xml \
         --cov=src \
@@ -200,7 +207,7 @@ tasks:
     requires:
       vars: [FOLDER]
     cmd: |
-      uv run pytest tests/test_functional/{{.FOLDER}} \
+      uv run --env-file .env.pytest pytest tests/test_functional/{{.FOLDER}} \
         -v \
         -o junit_suite_name="{{.FOLDER}}" \
         --junitxml=junit.xml \
@@ -210,19 +217,19 @@ tasks:
         {{.CLI_ARGS}}
 
   test:functional:arm:api:
-    desc: Run arm functional tests
+    desc: Run arm functional tests with API
     cmds:
       - task: test:functional:folder
         vars: { FOLDER: test_arm/api }
 
   test:functional:arm:mqtt:
-    desc: Run arm functional tests
+    desc: Run arm functional tests with MQTT
     cmds:
       - task: test:functional:folder
         vars: { FOLDER: test_arm/mqtt }
 
   test:functional:arm:gsm:
-    desc: Run arm functional tests
+    desc: Run arm functional tests with GSM
     cmds:
       - task: test:functional:folder
         vars: { FOLDER: test_arm/gsm }
@@ -272,7 +279,7 @@ tasks:
   deps:list-outdated:
     desc: List outdated dependencies
     cmds:
-      - uv pip list --outdated
+      - uv lock --upgrade --dry-run
 
   deps:upgrade:
     desc: Upgrade dependencies

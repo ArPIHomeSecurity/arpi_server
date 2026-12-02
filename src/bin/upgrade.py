@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 from collections.abc import Callable
@@ -26,10 +27,26 @@ from utils.versioning import VersionInfo
 
 GITHUB_API_SERVER = "https://api.github.com/repos/ArPIHomeSecurity/arpi_server/releases"
 GITHUB_API_WEBAPP = "https://api.github.com/repos/ArPIHomeSecurity/arpi_webapplication/releases"
+WEBAPPLICATION_DIR = "/home/argus/webapplication"
 
 
 class AssetNotFoundError(Exception):
     pass
+
+
+class UnknownProjectError(Exception):
+    """Exception raised when an unknown project type is encountered."""
+
+    def __init__(self, project: str):
+        self.project = project
+        super().__init__(f"Unknown project type: {project}.")
+
+
+class NoReleaseFoundError(Exception):
+    """Exception raised when no suitable release is found."""
+
+    def __init__(self):
+        super().__init__("No suitable release found.")
 
 
 def get_latest_release(api_url: str, prerelease: bool = False) -> dict:
@@ -43,7 +60,7 @@ def get_latest_release(api_url: str, prerelease: bool = False) -> dict:
         if prerelease or not release["prerelease"]:
             return release
 
-    raise Exception("No suitable release found.")
+    raise NoReleaseFoundError()
 
 
 def download_asset(release: dict[str, any], extension: str = ".tar.gz") -> str:
@@ -125,10 +142,13 @@ def upgrade_server(tmp_dir: str, wheel_path: str, board_version: str, use_simula
         "USE_SIMULATOR": "true" if use_simulator else "false",
     }
 
-    # deploy source code
+    # ensure required packages are installed
+    install_packages(["python3-click"])
+
+    # deploy the environment for the server installation
     deploy_command = (
         f"cd {tmp_dir}; "
-        f"sudo {' '.join(f'{key}={value}' for key, value in install_config.items())} "
+        f"sudo env {' '.join(f'{key}={value}' for key, value in install_config.items())} "
         f"python3 ./src/installer/cli.py bootstrap"
     )
     subprocess.run(deploy_command, shell=True, check=True)
@@ -141,7 +161,7 @@ def upgrade_server(tmp_dir: str, wheel_path: str, board_version: str, use_simula
 
     install_command = (
         f"cd {tmp_dir}; "
-        f"sudo {' '.join(f'{key}={value}' for key, value in install_config.items())} "
+        f"sudo env {' '.join(f'{key}={value}' for key, value in install_config.items())} "
         f"./src/installer/cli.py post-install"
     )
     subprocess.run(install_command, shell=True, check=True)
@@ -151,10 +171,7 @@ def upgrade_webapplication(tmp_dir: str) -> None:
     """
     Copy the extracted webapplication code to /home/argus/webapplication.
     """
-    dst_dir = "/home/argus/webapplication"
-    # remove old webapplication dir if exists
-    if os.path.exists(dst_dir):
-        shutil.rmtree(dst_dir)
+    dst_dir = WEBAPPLICATION_DIR
 
     # find the root of the extracted webapplication
     entries = os.listdir(tmp_dir)
@@ -163,7 +180,33 @@ def upgrade_webapplication(tmp_dir: str) -> None:
     else:
         src_dir = tmp_dir
 
-    shutil.copytree(src_dir, dst_dir)
+    if not os.listdir(src_dir):
+        raise ValueError("Extracted webapplication archive is empty")
+
+    # clean up any existing backup before proceeding with the upgrade
+    backup_dir = f"{dst_dir}.backup"
+    if os.path.exists(backup_dir):
+        shutil.rmtree(backup_dir)
+
+    # backup the existing webapplication before replacing it
+    if os.path.exists(dst_dir):
+        shutil.move(dst_dir, backup_dir)
+
+    # do the upgrade or rollback in case of failure
+    try:
+        shutil.copytree(src_dir, dst_dir)
+    except Exception:
+        if os.path.exists(dst_dir):
+            shutil.rmtree(dst_dir)
+        if os.path.exists(backup_dir):
+            shutil.move(backup_dir, dst_dir)
+
+        print("      ⚠️  Upgrade failed, rolled back to previous version.")
+        raise
+
+    # clean up the backup after successful upgrade
+    if os.path.exists(backup_dir):
+        shutil.rmtree(backup_dir)
 
 
 def check_and_upgrade(
@@ -222,7 +265,7 @@ def upgrade_project(release: dict, project: str, board_version: str, use_simulat
         print("      ⚙️  Upgrading webapplication files...")
         upgrade_webapplication(tmp_dir)
     else:
-        raise Exception("Unknown project type.")
+        raise UnknownProjectError(project)
 
     print(f"    ✅ {project} upgrade complete.")
 
@@ -261,9 +304,6 @@ def main():
 
     print("🔧 Starting ArPI upgrade process...")
 
-    # ensure required packages are installed
-    install_packages(["python3-click"])
-
     server_upgraded = check_and_upgrade(
         GITHUB_API_SERVER,
         get_server_version,
@@ -295,12 +335,12 @@ def main():
 def cli_main():
     try:
         main()
-        exit(0)
+        sys.exit(0)
     except KeyboardInterrupt:
         pass
     except Exception as e:
         print(f"  ❌ Something went wrong: {e}")
-        exit(1)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

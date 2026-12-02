@@ -1,4 +1,6 @@
 # pylint: disable=wrong-import-position
+import contextlib
+
 from dotenv import load_dotenv
 
 load_dotenv(".env.pytest", override=True)
@@ -13,19 +15,38 @@ from time import sleep
 import pytest
 import requests
 
-from monitor.adapters.mock.utils import set_input_states
+from monitor.adapters.mock.utils import (
+    DEFAULT_ZIGBEE_DATA,
+    SIMULATOR_ZIGBEE_FILE,
+    initialize_input_states,
+    protected_read,
+    reset_zigbee_devices,
+    set_zigbee_devices,
+)
 from tests.test_functional.data import cleanup_database, clear_database
+from tests.test_functional.helpers import wait_for_sensors_inactive
 from tests.test_functional.helpers.services import server_service
 
 logger = logging.getLogger(__name__)
+
+
+@pytest.fixture(autouse=True)
+def setup_logging():
+    logging.getLogger("bellows").setLevel(logging.WARNING)
+    logging.getLogger("urllib3").setLevel(logging.WARNING)
+    logging.getLogger("serialx").setLevel(logging.WARNING)
+    logging.getLogger("asyncio").setLevel(logging.WARNING)
+    logging.getLogger("zigpy").setLevel(logging.WARNING)
 
 
 @pytest.fixture(scope="session")
 def database_host():
     logger.debug("Starting database...")
     DB_HOST = environ["DB_HOST"]
-    subprocess.run(["docker", "volume", "create", "argus-test-database"], check=True)
-
+    subprocess.run(["docker", "rm", "-f", "argus-test-database"], capture_output=True, check=False)
+    subprocess.run(
+        ["docker", "volume", "create", "argus-test-database"], capture_output=True, check=True
+    )
     subprocess.run(
         [
             "docker",
@@ -66,11 +87,11 @@ def database_host():
     else:
         raise RuntimeError("Database did not become ready in time")
 
-    yield
-
-    subprocess.run(["docker", "rm", "-fv", "argus-test-database"], check=True)
-
-    subprocess.run(["docker", "volume", "rm", "argus-test-database"], check=True)
+    try:
+        yield
+    finally:
+        subprocess.run(["docker", "rm", "-fv", "argus-test-database"], check=True)
+        subprocess.run(["docker", "volume", "rm", "argus-test-database"], check=True)
 
 
 @pytest.fixture(scope="module")
@@ -83,17 +104,37 @@ def database_data(request, database_host):
         logger.debug("Applying database seed function: %s", seed_function.__name__)
         seed_function()
 
-    yield
+    initialize_input_states(int(os.environ.get("INPUT_NUMBER", "15")), power_state=1)
 
-    clear_database()
+    try:
+        yield
+    finally:
+        clear_database()
+
+
+@pytest.fixture(scope="module")
+def zigbee_state(database_data):
+    zigbee_path = Path(SIMULATOR_ZIGBEE_FILE)
+    zigbee_file_exists = zigbee_path.exists()
+    original_zigbee_data = protected_read(SIMULATOR_ZIGBEE_FILE, DEFAULT_ZIGBEE_DATA)
+
+    try:
+        reset_zigbee_devices()
+        yield
+    finally:
+        reset_zigbee_devices()
+        if zigbee_file_exists:
+            set_zigbee_devices(original_zigbee_data)
 
 
 @pytest.fixture(scope="session")
 def mqtt():
     path = Path(__file__).parents[2]
     config_path = path / "scripts" / "mosquitto" / "mosquitto.dev.conf"
-    subprocess.run(["docker", "rm", "-f", "argus-mqtt-test"], check=False)
-    subprocess.run(["docker", "volume", "create", "argus-mqtt-test"], check=True)
+    subprocess.run(["docker", "rm", "-f", "argus-mqtt-test"], capture_output=True, check=False)
+    subprocess.run(
+        ["docker", "volume", "create", "argus-mqtt-test"], capture_output=True, check=True
+    )
     result = subprocess.run(
         [
             "docker",
@@ -118,10 +159,14 @@ def mqtt():
     if result.returncode != 0:
         logger.error("Failed to start MQTT broker: %s", result.stderr)
         raise RuntimeError("Failed to start MQTT broker")
+    else:
+        logger.debug("MQTT broker started successfully")
 
-    yield
-
-    subprocess.run(["docker", "rm", "-f", "argus-mqtt-test"], check=True)
+    try:
+        yield
+    finally:
+        subprocess.run(["docker", "rm", "-f", "argus-mqtt-test"], check=True)
+        subprocess.run(["docker", "volume", "rm", "argus-mqtt-test"], check=True)
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -131,9 +176,21 @@ def server(database_data):
     with server_service(host, port):
         yield
 
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(os.environ["SIMULATOR_INPUT_FILE"])
+
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(os.environ["SIMULATOR_OUTPUT_FILE"])
+
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(os.environ["SIMULATOR_KEYPAD_FILE"])
+
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(os.environ["SIMULATOR_ZIGBEE_FILE"])
+
 
 @pytest.fixture(scope="module", name="device_token")
-def register_device():
+def register_device(server):
     # call rest api to register device
     host = os.environ["SERVER_HOST"]
     port = os.environ["SERVER_PORT"]
@@ -167,22 +224,14 @@ def authenticate(device_token):
     yield response.json()["user_token"]
 
 
-@pytest.fixture(scope="function", autouse=True)
-def reset_input_states():
+@pytest.fixture(autouse=True)
+def reset_input_states(database_data, device_token):
     logger.debug("Resetting input states...")
     num_channels = int(os.environ.get("INPUT_NUMBER", "15"))
-    channel_values = [0] * num_channels + [1]  # 0 for channels, 1 for POWER
-    set_input_states(channel_values)
+    initialize_input_states(num_channels, power_state=1)
+    reset_zigbee_devices()
+    wait_for_sensors_inactive(device_token)
     yield
-
-    try:
-        os.unlink(os.environ["MOCK_INPUT_FILE"])
-    except FileNotFoundError:
-        pass
-    try:
-        os.unlink(os.environ["MOCK_OUTPUT_FILE"])
-    except FileNotFoundError:
-        pass
 
 
 @pytest.fixture(scope="function", autouse=True)

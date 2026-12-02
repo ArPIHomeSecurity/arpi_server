@@ -2,9 +2,9 @@
 
 import os
 import shutil
-from distutils.command.build import build
 from pathlib import Path
 
+from distutils.command.build import build
 from setuptools import setup
 from setuptools.command.build_py import build_py
 from setuptools.command.sdist import sdist
@@ -15,7 +15,11 @@ class PreBuild(build):
 
     def run(self):
         """Create config.env from .env.prod before building."""
-        source = Path(f".env.{os.getenv('ENVIRONMENT', 'prod')}")
+        source = Path(f".env.{os.getenv('ARPI_ENVIRONMENT', 'prod')}")
+        if not Path.exists(source):
+            print(f"File not found: {source}")
+            raise FileNotFoundError
+
         print(f"Running pre-build transformations for {source}...")
 
         target = Path("config.env")
@@ -35,7 +39,11 @@ class PreSDist(sdist):
 
     def run(self):
         """Create config.env from .env.prod before creating source distribution."""
-        source = Path(".env.prod")
+        source = Path(f".env.{os.getenv('ARPI_ENVIRONMENT', 'prod')}")
+        if not Path.exists(source):
+            print(f"File not found: {source}")
+            raise FileNotFoundError
+
         print(f"Running pre-sdist transformations for {source}...")
 
         target = Path("config.env")

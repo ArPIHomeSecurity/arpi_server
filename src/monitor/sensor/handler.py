@@ -9,16 +9,19 @@ from os import environ
 from time import sleep
 
 from sqlalchemy import select
+from sqlalchemy.orm import joinedload
 
 from monitor.adapters.sensor import get_sensor_adapter
 from monitor.alert import SensorAlert
 from monitor.communication.mqtt import MQTTClient
+from monitor.config.helper import load_config
 from monitor.config.models import AlertSensitivityConfig
 from monitor.database import create_database_session, get_database_session
-from monitor.sensor.detector import detect_alert, detect_error
+from monitor.sensor.detector import detect_alert, detect_error, detect_tamper
 from monitor.sensor.history import SensorsHistory
-from monitor.socket_io import send_sensors_error, send_sensors_state
+from monitor.socket_io import send_sensors_error, send_sensors_state, send_sensors_tamper
 from monitor.storage import State, States
+from monitor.zigbee_handler import ZigbeeDeviceStore
 from utils.constants import (
     ALERT_AWAY,
     ALERT_SABOTAGE,
@@ -46,9 +49,9 @@ MEASUREMENT_TIME = 3
 
 
 # alert time window length in seconds
-ALERT_WINDOW = int(environ.get("ALERT_TIME_WINDOW", 1))
+ALERT_WINDOW = int(environ.get("ALERT_TIME_WINDOW", "1"))
 # threshold in the percent of high values in the time window (0-100)
-ALERT_THRESHOLD = int(environ.get("ALERT_THRESHOLD", 100))
+ALERT_THRESHOLD = int(environ.get("ALERT_THRESHOLD", "100"))
 # board version
 BOARD_VERSION = int(environ["BOARD_VERSION"])
 
@@ -65,6 +68,7 @@ class SensorHandler:
         self._broadcaster = broadcaster
         self._sensor_adapter = None
         self._alerting_sensors = set()
+        self._tampering_sensors = set()
         self._sensors_history = None
         self._sensors = None
         self._mqtt_client: MQTTClient | None = None
@@ -88,11 +92,11 @@ class SensorHandler:
     def is_sensorname_valid(self, item_id: int | None, item_name: str):
         """Return whether a retained MQTT name belongs to a current sensor."""
         with create_database_session() as session:
-            for sensor in session.query(Sensor).filter(Sensor.deleted == False).all():
+            for sensor in session.scalars(select(Sensor).where(Sensor.deleted == False)):
                 if sensor.id == item_id:
                     return True
 
-        logger.warning("MQTT topic '%s / %s' does not match any current sensor", item_name, item_id)
+        logger.warning("MQTT topic '%s(%s)' does not match any current sensor", item_name, item_id)
         return False
 
     def has_active_sensor(self, area_id: int | None = None) -> bool:
@@ -121,11 +125,13 @@ class SensorHandler:
 
     def has_uncalibrated_sensor(self):
         """
-        Check if there is any sensor without reference value.
+        Check if there is any wired sensor without reference value.
         """
         for sensor in self._sensors:
+            if sensor.is_zigbee:
+                continue
             if sensor.reference_value is None and sensor.channel != -1:
-                logger.info("Found uncalibrated sensor: %s => %s", sensor.id, sensor.name)
+                logger.info("Found uncalibrated sensor: %s(%s)", sensor.name, sensor.id)
                 return True
 
         logger.info("No uncalibrated sensors found")
@@ -145,10 +151,12 @@ class SensorHandler:
 
         # force reload the sensors from the database
         self._db_session.expire_all()
-        self._sensors = self._db_session.query(Sensor).filter_by(deleted=False).all()
+        self._sensors = self._db_session.scalars(
+            select(Sensor).where(Sensor.deleted == False).options(joinedload(Sensor.zigbee_device))
+        ).all()
         logger.debug("Sensors reloaded!")
 
-        alert_sensitivity = AlertSensitivityConfig.load_config(session=self._db_session)
+        alert_sensitivity = load_config(AlertSensitivityConfig)
 
         # initialize the sensors history for the alert sensitivity
         sample_rate = int(environ["SAMPLE_RATE"])
@@ -186,11 +194,13 @@ class SensorHandler:
         # keep config update state
         sleep(2)
 
+        wired_sensor_count = sum(1 for sensor in self._sensors if not sensor.is_zigbee)
+
         # verify the sensor configuration
-        if len(self._sensors) > self._sensor_adapter.channel_count:
+        if wired_sensor_count > self._sensor_adapter.channel_count:
             logger.info(
-                "Invalid number of sensors to monitor (Found=%s > Max=%s)",
-                len(self._sensors),
+                "Invalid number of wired sensors to monitor (Found=%s > Max=%s)",
+                wired_sensor_count,
                 self._sensor_adapter.channel_count,
             )
             self._sensors = []
@@ -218,7 +228,13 @@ class SensorHandler:
         previously_published_topics = self._published_topics
         self._published_topics = set()
         self._sensors = (
-            self._db_session.execute(select(Sensor).filter(Sensor.deleted == False)).scalars().all()
+            self._db_session.execute(
+                select(Sensor)
+                .filter(Sensor.deleted == False)
+                .options(joinedload(Sensor.zigbee_device))
+            )
+            .scalars()
+            .all()
         )
         for sensor in self._sensors:
             self._mqtt_client.publish_sensor_config(sensor.id, sensor.type.name, sensor.name)
@@ -232,17 +248,20 @@ class SensorHandler:
     def validate_sensor_config(self):
         """
         Validate the sensor configuration.
-        * check if there is any sensor with the same channel
+        Wired sensors must remain unique by channel; Zigbee sensors are mapped to ZHA entities.
         """
         logger.debug("Validating sensor configuration...")
         channels = set()
         for sensor in self._sensors:
+            if sensor.is_zigbee:
+                continue
+            if sensor.channel is None:
+                continue
             if sensor.channel in channels and BOARD_VERSION == 2:
                 logger.debug("Channel already in use: %s", sensor.channel)
                 return False
-            else:
-                channels.add(sensor.channel)
-                logger.debug("Channel added: %s", sensor.channel)
+            channels.add(sensor.channel)
+            logger.debug("Channel added: %s", sensor.channel)
 
         logger.debug("Channels: %s", channels)
         return True
@@ -270,6 +289,8 @@ class SensorHandler:
         Save the reference values to the database.
         """
         for sensor in self._sensors:
+            if sensor.is_zigbee:
+                continue
             # skip sensors without a channel or already calibrated
             if sensor.channel == -1 or sensor.reference_value is not None:
                 continue
@@ -283,53 +304,140 @@ class SensorHandler:
         update the sensor states in the database.
         """
         changes = False
-        found_alert = False
-        found_error = False
         for sensor in self._sensors:
-            # skip sensor without a channel
-            if sensor.channel == -1:
-                continue
+            is_tamper = None
+            if sensor.is_zigbee:
+                entity_data = None
+                device = getattr(sensor, "zigbee_device", None)
+                if device is not None:
+                    entity_data = ZigbeeDeviceStore.get_entity_state(
+                        device.ieee_address, sensor.zigbee_entity_id
+                    )
+                is_alert = (
+                    bool(entity_data.value)
+                    if entity_data is not None
+                    and entity_data.value is not None
+                    and entity_data.device_class not in ("tamper", "problem")
+                    else False
+                )
+                attributes = entity_data.attributes if entity_data is not None else {}
+                if sensor.supports_tamper(BOARD_VERSION):
+                    is_tamper = (
+                        bool(attributes.get("tamper", False))
+                        or (
+                            entity_data is not None
+                            and entity_data.device_class == "tamper"
+                            and bool(entity_data.value)
+                        )
+                        or (
+                            device is not None
+                            and ZigbeeDeviceStore.has_entity_status(device.ieee_address, "tamper")
+                        )
+                    )
+                is_error = (
+                    entity_data is None
+                    or entity_data.value is None
+                    or entity_data.available is False
+                    or bool(attributes.get("trouble", False))
+                    or (entity_data.device_class == "problem" and bool(entity_data.value))
+                    or (
+                        device is not None
+                        and ZigbeeDeviceStore.has_entity_status(device.ieee_address, "problem")
+                    )
+                )
+                if is_error and not sensor.error:
+                    logger.error(
+                        "Sensor %s(%s) (zigbee/%s) encountered an error: %s",
+                        sensor.name,
+                        sensor.id,
+                        sensor.zigbee_entity_id,
+                        entity_data,
+                    )
+                logger.trace(
+                    "Sensor %s(%s) (zigbee/%s) value: %s => alert: %s, error: %s, tamper: %s",
+                    sensor.name,
+                    sensor.id,
+                    sensor.zigbee_entity_id,
+                    getattr(entity_data, "value", None),
+                    is_alert,
+                    is_error,
+                    is_tamper,
+                )
+            else:
+                # skip sensor without a channel
+                if sensor.channel == -1:
+                    is_alert = False
+                    is_error = False
+                else:
+                    value = self._sensor_adapter.get_value(sensor.channel)
 
-            value = self._sensor_adapter.get_value(sensor.channel)
+                    is_alert = detect_alert(sensor, value)
+                    if sensor.supports_tamper(BOARD_VERSION):
+                        is_tamper = detect_tamper(sensor, value)
 
-            is_alert = detect_alert(sensor, value)
-            logger.trace(
-                "Sensor %s (CH%02d) value: %s => alert: %s",
-                sensor.name,
-                sensor.channel,
-                float(f"{value:.3f}"),
-                is_alert,
-            )
+                    is_error = detect_error(sensor, value)
+
+                    logger.trace(
+                        "Sensor %s(%s) (CH%02d) value: %s => alert: %s, error: %s, tamper: %s",
+                        sensor.name,
+                        sensor.id,
+                        sensor.channel + 1,
+                        float(f"{value:.3f}"),
+                        is_alert,
+                        is_error,
+                        is_tamper,
+                    )
+
+                    if is_alert:
+                        logger.warning(
+                            "Sensor %s(%s) (CH%02d) value: %.3f triggered an alert",
+                            sensor.name,
+                            sensor.id,
+                            sensor.channel + 1,
+                            value,
+                        )
+
+                    if is_error:
+                        logger.error(
+                            "Sensor %s(%s) (CH%02d) value: %.3f encountered an error",
+                            sensor.name,
+                            sensor.id,
+                            sensor.channel + 1,
+                            value,
+                        )
+
+                    if is_tamper:
+                        logger.warning(
+                            "Sensor %s(%s) (CH%02d) value: %.3f tamper detected",
+                            sensor.name,
+                            sensor.id,
+                            sensor.channel + 1,
+                            value,
+                        )
+
             if is_alert != sensor.alert:
                 sensor.alert = is_alert
                 self._mqtt_client.publish_sensor_state(sensor.id, sensor.name, sensor.alert)
+                if sensor.enabled:
+                    send_sensors_state(sensor.alert)
                 changes = True
 
-            is_error = detect_error(sensor, value)
-            logger.trace(
-                "Sensor %s (CH%02d) value: %s => error: %s",
-                sensor.name,
-                sensor.channel,
-                float(f"{value:.3f}"),
-                is_error,
-            )
             if is_error != sensor.error:
                 sensor.error = is_error
-                # self._mqtt_client.publish_sensor_state(sensor.id, sensor.name, sensor.error)
+                if sensor.enabled:
+                    send_sensors_error(sensor.error)
                 changes = True
 
-            if sensor.alert and sensor.enabled:
-                found_alert = True
-
-            if sensor.error and sensor.enabled:
-                found_error = True
+            if is_tamper != sensor.tamper:
+                sensor.tamper = is_tamper
+                if sensor.enabled:
+                    send_sensors_tamper(sensor.tamper)
+                changes = True
 
         self._sensors_history.add_states([sensor.alert for sensor in self._sensors])
 
         if changes:
             self._db_session.commit()
-            send_sensors_state(found_alert)
-            send_sensors_error(found_error)
 
     def handle_alerts(self):
         """
@@ -348,7 +456,7 @@ class SensorHandler:
             # synchronizing the two threads
             retries = 0
             while not arm and retries < 50:
-                arm = self._db_session.query(Arm).filter_by(disarm=None).first()
+                arm = self._db_session.scalar(select(Arm).where(~Arm.disarm.has()))
                 retries += 1
                 if not arm:
                     sleep(0.1)
@@ -359,6 +467,16 @@ class SensorHandler:
             logger.debug("Arm: %s", arm)
 
         for idx, sensor in enumerate(self._sensors):
+            if sensor.tamper and sensor.enabled:
+                if sensor.id not in self._tampering_sensors:
+                    self._tampering_sensors.add(sensor.id)
+                    self._alerting_sensors.add(sensor.id)
+                    SensorAlert.start_alert(
+                        sensor.id, sensor.name, 0, ALERT_SABOTAGE, None, self._broadcaster
+                    )
+                continue
+
+            self._tampering_sensors.discard(sensor.id)
             alert_type = SensorHandler.get_alert_type(sensor, current_monitoring)
             delay = SensorHandler.get_sensor_delay(sensor, current_monitoring)
             sensitivity = self._sensors_history.get_sensitivity(idx)
@@ -374,8 +492,9 @@ class SensorHandler:
                 and delay is not None
             ):
                 logger.warning(
-                    "Sensor %s (CH%02d) has suppressed alert! %ss%s | (%r)",
+                    "Sensor %s(%s) (CH%02d) has suppressed alert! %ss%s | (%r)",
                     sensor.name,
+                    sensor.id,
                     sensor.channel,
                     sensitivity.monitor_period,
                     sensitivity.monitor_threshold,
@@ -396,7 +515,8 @@ class SensorHandler:
                     and (arm is not None and arm.time + timedelta(seconds=delay) > now)
                 ):
                     logger.debug(
-                        "Ignore alert on sensor(%s): %s + %s < %s",
+                        "Ignore alert on sensor %s(%s): %s + %s < %s",
+                        sensor.name,
                         sensor.id,
                         arm.time,
                         timedelta(seconds=delay),
@@ -407,7 +527,8 @@ class SensorHandler:
 
                 # start the alert
                 logger.debug(
-                    "Found alerting sensor id: %s, states: %s, delay: %s, alert type: %s",
+                    "Found alerting sensor %s(%s), states: %s, delay: %s, alert type: %s",
+                    sensor.name,
                     sensor.id,
                     self._sensors_history.get_states(idx),
                     delay,
@@ -415,43 +536,50 @@ class SensorHandler:
                 )
                 if alert_type is not None and delay is not None:
                     logger.debug(
-                        "Start alerting on sensor with history: %s => %s",
-                        sensor,
+                        "Start alerting on sensor %s(%s) with history: %s",
+                        sensor.name,
+                        sensor.id,
                         self._sensors_history.get_states(idx),
                     )
                     self._alerting_sensors.add(sensor.id)
                     SensorAlert.start_alert(
-                        sensor.id, delay, alert_type, sensitivity, self._broadcaster
+                        sensor.id, sensor.name, delay, alert_type, sensitivity, self._broadcaster
                     )
-
-                if alert_type is None:
-                    logger.debug("Do not start alert on sensor: %s (no alert type)", sensor.id)
-                if delay is None:
-                    logger.debug("Do not start alert on sensor: %s (no delay)", sensor.id)
+                else:
+                    logger.debug(
+                        "Do not start alert on sensor %s(%s) (%s, %s)",
+                        sensor.name,
+                        sensor.id,
+                        "missing alert type" if alert_type is None else f"{alert_type}",
+                        "missing delay" if delay is None else f"{delay}",
+                    )
 
             # stop alert of sensor
             elif (
                 not self._sensors_history.is_sensor_alerting(idx)
                 and sensor.id in self._alerting_sensors
             ):
-                logger.debug("Stop alerting sensor id: %s", sensor.id)
-                alert_sensor = (
-                    self._db_session.query(AlertSensor)
-                    .filter_by(sensor_id=sensor.id, end_time=None)
-                    .first()
+                logger.debug("Stop alerting sensor %s(%s)", sensor.name, sensor.id)
+                alert_sensor = self._db_session.scalar(
+                    select(AlertSensor).where(
+                        AlertSensor.sensor_id == sensor.id,
+                        AlertSensor.end_time.is_(None),
+                    )
                 )
                 if alert_sensor is not None:
                     alert_sensor.end_time = dt.now().astimezone()
                     logger.debug(
-                        "Cleared sensor alert: alert id=%s, sensor id=%s",
+                        "Cleared sensor alert: alert id=%s, sensor %s(%s)",
                         alert_sensor.alert_id,
+                        alert_sensor.name,
                         alert_sensor.sensor_id,
                     )
                     self._db_session.commit()
                     self._alerting_sensors.remove(sensor.id)
                 else:
                     logger.debug(
-                        "Cleared sensor alert: sensor id=%s (already closed in alert)",
+                        "Cleared sensor alert: sensor %s(%s) (already closed in alert)",
+                        sensor.name,
                         sensor.id,
                     )
 
@@ -461,6 +589,7 @@ class SensorHandler:
         """
         # clear all alerting sensors if disarmed
         self._alerting_sensors.clear()
+        self._tampering_sensors.clear()
 
     def close(self):
         """
@@ -468,8 +597,13 @@ class SensorHandler:
         """
         logger.debug("Closing sensor handler...")
         self._alerting_sensors.clear()
-        self._mqtt_client.close()
-        self._db_session.close()
+        self._tampering_sensors.clear()
+        if self._mqtt_client is not None:
+            self._mqtt_client.close()
+        if self._db_session is not None:
+            self._db_session.close()
+        if self._sensor_adapter is not None:
+            self._sensor_adapter.close()
 
     @staticmethod
     def get_alert_type(sensor, monitoring_state):
@@ -508,7 +642,7 @@ class SensorHandler:
         if monitoring_state == MONITORING_READY:
             if sensor.zone.disarmed_delay is not None:
                 delay = sensor.zone.disarmed_delay
-        elif monitoring_state in (MONITORING_ARMED, MONITORING_ALERT):
+        elif monitoring_state in (MONITORING_ARMED, MONITORING_ALERT, MONITORING_SABOTAGE):
             if sensor.zone.disarmed_delay is not None:
                 delay = sensor.zone.disarmed_delay
             elif sensor.area.arm_state == ARM_AWAY and sensor.zone.away_alert_delay is not None:
@@ -525,5 +659,5 @@ class SensorHandler:
         else:
             logger.error("Unknown monitoring state: %s", monitoring_state)
 
-        logger.debug("Sensor (id=%s) delay: %s", sensor.id, delay)
+        logger.debug("Sensor %s(%s) delay: %s", sensor.name, sensor.id, delay)
         return delay

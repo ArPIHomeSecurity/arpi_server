@@ -17,12 +17,14 @@ simulator*.json
 textual.log
 
 status.json
+status_tests.json
 
 /scripts/nginx/arpi_*.*
 
 arpi_dhparam.pem
 config.env
 .coverage
+zigbee.db*
 
 *_input.json
 *_output.json

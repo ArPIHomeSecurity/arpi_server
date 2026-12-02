@@ -2,13 +2,17 @@
 Sensor service module to handle sensor-related operations.
 """
 
+from sqlalchemy import select
+
 from server.ipc import IPCClient
 from server.services.base import (
     BaseService,
     ChannelConflictError,
     ConfigChangesNotAllowed,
+    InvalidSensorSource,
     ObjectNotChanged,
     ObjectNotFound,
+    ZigbeeBindingConflictError,
 )
 from utils.models import (
     Area,
@@ -30,24 +34,21 @@ class SensorService(BaseService):
         """
         Get all existing sensors or alerting sensors.
         """
-        query = self._db_session.query(Sensor)
+        statement = select(Sensor)
 
         if alerting:
-            query = query.filter(Sensor.alert == True)
+            statement = statement.where(Sensor.alert == True)
 
-        query = query.filter(Sensor.deleted == False)
+        statement = statement.where(Sensor.deleted == False)
 
-        return query.order_by(Sensor.channel.asc()).all()
+        return self._db_session.scalars(statement.order_by(Sensor.channel.asc())).all()
 
     def get_sensor(self, sensor_id) -> Sensor:
         """
         Get a sensor by ID.
         """
-        sensor = (
-            self._db_session.query(Sensor)
-            .filter(Sensor.id == sensor_id, Sensor.deleted == False)
-            .first()
-        )
+        statement = select(Sensor).where(Sensor.id == sensor_id, Sensor.deleted == False)
+        sensor = self._db_session.scalar(statement)
         if not sensor:
             raise ObjectNotFound("Sensor not found")
 
@@ -55,11 +56,11 @@ class SensorService(BaseService):
 
     def create_sensor(
         self,
-        channel: int,
         sensor_type_id: int,
         area_id: int,
         name: str,
         zone_id: int,
+        channel: int | None = None,
         description: str | None = None,
         enabled: bool = True,
         silent_alert: bool | None = None,
@@ -68,6 +69,8 @@ class SensorService(BaseService):
         channel_type: ChannelTypes = ChannelTypes.BASIC,
         sensor_contact_type: SensorContactTypes = SensorContactTypes.NO,
         sensor_eol_count: SensorEOLCount = SensorEOLCount.SINGLE,
+        zigbee_device_id: int | None = None,
+        zigbee_entity_id: str | None = None,
     ) -> Sensor:
         """
         Create a new sensor in the database.
@@ -75,28 +78,35 @@ class SensorService(BaseService):
         if not self.are_changes_allowed:
             raise ConfigChangesNotAllowed()
 
-        area = self._db_session.query(Area).get(area_id)
-        zone = self._db_session.query(Zone).get(zone_id)
-        sensor_type = self._db_session.query(SensorType).get(sensor_type_id)
+        area = self._db_session.get(Area, area_id)
+        zone = self._db_session.get(Zone, zone_id)
+        sensor_type = self._db_session.get(SensorType, sensor_type_id)
 
-        new_sensor = Sensor(
-            channel=channel,
-            sensor_type=sensor_type,
-            area=area,
-            name=name,
-            zone=zone,
-            description=description,
-            enabled=enabled,
-            silent_alert=silent_alert,
-            monitor_period=monitor_period,
-            monitor_threshold=monitor_threshold,
-            channel_type=channel_type,
-            sensor_contact_type=sensor_contact_type,
-            sensor_eol_count=sensor_eol_count,
-        )
+        try:
+            new_sensor = Sensor(
+                channel=channel,
+                sensor_type=sensor_type,
+                area=area,
+                name=name,
+                zone=zone,
+                description=description,
+                enabled=enabled,
+                silent_alert=silent_alert,
+                monitor_period=monitor_period,
+                monitor_threshold=monitor_threshold,
+                channel_type=channel_type,
+                sensor_contact_type=sensor_contact_type,
+                sensor_eol_count=sensor_eol_count,
+                zigbee_device_id=zigbee_device_id,
+                zigbee_entity_id=zigbee_entity_id,
+            )
+        except AssertionError as error:
+            raise InvalidSensorSource(str(error)) from error
 
-        if not self.validate_channel(new_sensor):
-            raise ChannelConflictError("Channel conflict with existing sensors.")
+        if not self.validate_binding(new_sensor):
+            if new_sensor.channel is not None:
+                raise ChannelConflictError("Channel conflict with existing sensors.")
+            raise ZigbeeBindingConflictError("ZHA entity already bound to another sensor.")
 
         self._db_session.add(new_sensor)
         self._db_session.commit()
@@ -113,15 +123,22 @@ class SensorService(BaseService):
         if not self.are_changes_allowed:
             raise ConfigChangesNotAllowed()
 
-        sensor = self._db_session.query(Sensor).filter(Sensor.id == sensor_id).first()
+        sensor = self._db_session.scalar(select(Sensor).where(Sensor.id == sensor_id))
         if not sensor:
             raise ObjectNotFound("Sensor not found")
 
-        if not sensor.update(kwargs):
+        try:
+            changed = sensor.update(kwargs)
+        except AssertionError as error:
+            raise InvalidSensorSource(str(error)) from error
+
+        if not changed:
             raise ObjectNotChanged("Sensor not changed")
 
-        if not self.validate_channel(sensor):
-            raise ChannelConflictError("Channel conflict with existing sensors.")
+        if not self.validate_binding(sensor):
+            if sensor.channel is not None:
+                raise ChannelConflictError("Channel conflict with existing sensors.")
+            raise ZigbeeBindingConflictError("ZHA entity already bound to another sensor.")
 
         self._db_session.commit()
         self._db_session.refresh(sensor)
@@ -138,7 +155,7 @@ class SensorService(BaseService):
         if not self.are_changes_allowed:
             raise ConfigChangesNotAllowed()
 
-        sensor = self._db_session.query(Sensor).filter(Sensor.id == sensor_id).first()
+        sensor = self._db_session.scalar(select(Sensor).where(Sensor.id == sensor_id))
         if not sensor:
             raise ObjectNotFound("Sensor not found")
 
@@ -153,27 +170,37 @@ class SensorService(BaseService):
         """
         Get all sensor types.
         """
-        return self._db_session.query(SensorType).all()
+        return self._db_session.scalars(select(SensorType)).all()
+
+    def validate_binding(self, sensor: Sensor) -> bool:
+        """
+        Validate the sensor's source (wired channel or ZHA entity) does not conflict.
+        """
+        if sensor.channel is None:
+            return self.validate_zigbee_binding(sensor)
+        return self.validate_channel(sensor)
 
     def validate_channel(self, sensor: Sensor = None) -> bool:
         """
         Validate that the sensor's channel does not conflict with existing sensors.
         """
-        same_channel_sensors = (
-            self._db_session.query(Sensor)
-            .filter(
+        if sensor:
+            statement = select(Sensor).where(
                 Sensor.id != sensor.id,
                 Sensor.channel == sensor.channel,
                 Sensor.deleted == False,
             )
-            .all()
-            if sensor
-            else (self._db_session.query(Sensor).filter(Sensor.deleted == False).all())
-        )
+            same_channel_sensors = self._db_session.scalars(statement).all()
+        else:
+            same_channel_sensors = self._db_session.scalars(
+                select(Sensor).where(Sensor.deleted == False)
+            ).all()
 
-        if sensor.channel_type in [ChannelTypes.BASIC, ChannelTypes.NORMAL]:
-            if same_channel_sensors:
-                return False
+        if (
+            sensor.channel_type in [ChannelTypes.BASIC, ChannelTypes.NORMAL]
+            and same_channel_sensors
+        ):
+            return False
 
         if sensor.channel_type in [ChannelTypes.CHANNEL_A, ChannelTypes.CHANNEL_B]:
             for existing_sensor in same_channel_sensors:
@@ -188,7 +215,21 @@ class SensorService(BaseService):
 
         return True
 
-    def reset_references(self, sensor_id: int = None) -> None:
+    def validate_zigbee_binding(self, sensor: Sensor) -> bool:
+        """
+        Validate that the sensor's ZHA entity is not already bound elsewhere.
+        """
+        duplicate = self._db_session.scalar(
+            select(Sensor).where(
+                Sensor.id != sensor.id,
+                Sensor.zigbee_device_id == sensor.zigbee_device_id,
+                Sensor.zigbee_entity_id == sensor.zigbee_entity_id,
+                Sensor.deleted == False,
+            )
+        )
+        return duplicate is None
+
+    def reset_references(self, sensor_id: int | None = None) -> None:
         """
         Reset reference values for a specific sensor or all sensors.
         """
@@ -196,12 +237,12 @@ class SensorService(BaseService):
             raise ConfigChangesNotAllowed()
 
         if sensor_id:
-            sensor = self._db_session.query(Sensor).get(sensor_id)
+            sensor = self._db_session.get(Sensor, sensor_id)
             if not sensor:
                 raise ObjectNotFound("Sensor not found")
             sensor.reference_value = None
         else:
-            sensors = self._db_session.query(Sensor).all()
+            sensors = self._db_session.scalars(select(Sensor)).all()
             for sensor in sensors:
                 sensor.reference_value = None
 
@@ -209,34 +250,50 @@ class SensorService(BaseService):
 
         return IPCClient().update_configuration()
 
-    def get_sensor_alert(self, sensor_id: int) -> bool:
+    def get_sensor_alert(self, sensor_id: int | None = None) -> bool:
         """
         Returns true when the specified sensor is in alert state,
         or if any sensor is in alert state.
         """
-        query = self._db_session.query(Sensor).filter(
+        statement = select(Sensor).where(
             Sensor.enabled == True,
             Sensor.alert == True,
             Sensor.deleted == False,
         )
 
         if sensor_id:
-            query = query.filter(Sensor.id == sensor_id)
+            statement = statement.where(Sensor.id == sensor_id)
 
-        return query.first() is not None
+        return self._db_session.scalar(statement) is not None
 
-    def get_sensor_error(self, sensor_id: int) -> bool:
+    def get_sensor_error(self, sensor_id: int | None = None) -> bool:
         """
         Returns true when the specified sensor is in error state,
         or if any sensor is in error state.
         """
-        query = self._db_session.query(Sensor).filter(
+        statement = select(Sensor).where(
             Sensor.enabled == True,
             Sensor.error == True,
             Sensor.deleted == False,
         )
 
         if sensor_id:
-            query = query.filter(Sensor.id == sensor_id)
+            statement = statement.where(Sensor.id == sensor_id)
 
-        return query.first() is not None
+        return self._db_session.scalar(statement) is not None
+
+    def get_sensor_tamper(self, sensor_id: int | None = None) -> bool:
+        """
+        Returns true when the specified sensor is tampered,
+        or if any sensor is tampered.
+        """
+        statement = select(Sensor).where(
+            Sensor.enabled == True,
+            Sensor.tamper == True,
+            Sensor.deleted == False,
+        )
+
+        if sensor_id:
+            statement = statement.where(Sensor.id == sensor_id)
+
+        return self._db_session.scalar(statement) is not None

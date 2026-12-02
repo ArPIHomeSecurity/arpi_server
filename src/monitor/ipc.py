@@ -10,6 +10,7 @@ from pwd import getpwnam
 from select import select
 from threading import Event, Thread
 from time import sleep
+from typing import ClassVar
 
 from monitor.actions import ParseCommandError, from_dict
 from monitor.alert import Syren
@@ -34,6 +35,8 @@ from utils.constants import (
     MONITOR_SYNC_CLOCK,
     MONITOR_UPDATE_CONFIG,
     MONITOR_UPDATE_KEYPAD,
+    MONITOR_ZIGBEE_PAIRING,
+    MONITOR_ZIGBEE_UNPAIR,
     POWER_GET_STATE,
     SEND_TEST_EMAIL,
     SEND_TEST_SMS,
@@ -67,11 +70,13 @@ class IPCServer(Thread):
     Class for handling the actions from the server and executing them on monitoring.
     """
 
-    BROADCASTED_ACTIONS = [
+    BROADCASTED_ACTIONS: ClassVar[list[str]] = [
         MONITOR_ARM_AWAY,
         MONITOR_ARM_STAY,
         MONITOR_DISARM,
         MONITOR_UPDATE_CONFIG,
+        MONITOR_ZIGBEE_PAIRING,
+        MONITOR_ZIGBEE_UNPAIR,
         MONITOR_UPDATE_KEYPAD,
         MONITOR_REGISTER_CARD,
         UPDATE_SECURE_CONNECTION,
@@ -92,28 +97,38 @@ class IPCServer(Thread):
         _socket.settimeout(60)
         _socket.setblocking(False)
 
-        self.prepare_socket()
-
         try:
+            # create parent folder for the socket file if it doesn't exist
+            self.prepare_socket()
             _socket.bind(MONITOR_INPUT_SOCKET)
             _socket.listen(2)
         except OSError as error:
             logger.error("Failed to bind socket on %s: %s", MONITOR_INPUT_SOCKET, error)
             raise
 
-        try:
-            chmod(MONITOR_INPUT_SOCKET, int(environ["PERMISSIONS"], 8))
-            chown(
-                MONITOR_INPUT_SOCKET,
-                getpwnam(environ["USERNAME"]).pw_uid,
-                getgrnam(environ["GROUPNAME"]).gr_gid,
-            )
-            logger.info("Socket permissions fixed")
-        except KeyError as error:
-            logger.error("Failed to fix permission and/or owner of %s!", MONITOR_INPUT_SOCKET)
-            logger.error("Error: %s", error)
+        self._fix_socket_permissions()
 
         self._sockets = [_socket]
+
+    @staticmethod
+    def _fix_socket_permissions():
+        try:
+            chmod(MONITOR_INPUT_SOCKET, int(environ["PERMISSIONS"], 8))
+            username = environ.get("USERNAME")
+            groupname = environ.get("GROUPNAME")
+            if not username and not groupname:
+                logger.info("Socket permissions fixed; ownership left unchanged")
+                return
+
+            chown(
+                MONITOR_INPUT_SOCKET,
+                getpwnam(username).pw_uid if username else -1,
+                getgrnam(groupname).gr_gid if groupname else -1,
+            )
+            logger.info("Socket permissions fixed")
+        except (KeyError, OSError, ValueError) as error:
+            logger.error("Failed to fix permission and/or owner of %s!", MONITOR_INPUT_SOCKET)
+            logger.error("Error: %s", error)
 
     def prepare_socket(self):
         """

@@ -7,12 +7,14 @@ permissions:
 on:
   pull_request:
     paths:
-      - '**.py'
+      - '**/*.py'
+      - 'uv.lock'
       - 'Taskfile.yml'
       - '.github/workflows/ci-test.yml'
   push:
     paths:
-      - '**.py'
+      - '**/*.py'
+      - 'uv.lock'
       - 'Taskfile.yml'
       - '.github/workflows/ci-test.yml'
     branches:

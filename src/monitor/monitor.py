@@ -4,6 +4,7 @@ Monitoring the sensors and manage alerting.
 
 import contextlib
 import logging
+import os
 from datetime import datetime as dt
 from os import environ
 from queue import Empty, Queue
@@ -29,7 +30,8 @@ from monitor.adapters.power_base import SOURCE_BATTERY, SOURCE_NETWORK
 from monitor.alert import SensorAlert
 from monitor.area_handler import AreaHandler
 from monitor.broadcast import Broadcaster
-from monitor.config.models import AlertSensitivityConfig, DyndnsConfig, SSHConfig, SyrenConfig
+from monitor.config.helper import load_config
+from monitor.config.models import SyrenConfig
 from monitor.connection import SecureConnection
 from monitor.database import get_database_session
 from monitor.notifications.notifier import Notifier
@@ -94,6 +96,7 @@ class Monitor(Thread, ActionHandler):
 
     def run(self):
         logger.info("Monitoring started")
+        logger.info("Using board version %s", os.getenv("BOARD_VERSION"))
 
         try:
             self.startup_monitoring()
@@ -179,17 +182,11 @@ class Monitor(Thread, ActionHandler):
         sleep(3)
 
         # send initial states
-        alert = self._db_session.query(Alert).filter_by(end_time=None).first()
+        alert = self._db_session.scalar(select(Alert).where(Alert.end_time.is_(None)))
         if alert:
             logger.info("Continue unresolved alert: %s", alert)
             send_alert_state(alert)
-            syren_config = SyrenConfig.load_config(cleanup=True, session=self._db_session)
-            if syren_config is None:
-                syren_config = SyrenConfig(
-                    silent=Syren.SILENT,
-                    delay=Syren.DELAY,
-                    duration=Syren.DURATION,
-                )
+            syren_config = load_config(SyrenConfig)
             Syren.start_syren(
                 silent=alert.silent,
                 delay=syren_config.delay,
@@ -474,7 +471,7 @@ class Monitor(Thread, ActionHandler):
             self._delay_timer.cancel()
             self._delay_timer = None
 
-        arm = self._db_session.query(Arm).filter_by(disarm=None).first()
+        arm = self._db_session.scalar(select(Arm).where(~Arm.disarm.has()))
         disarm = Disarm(
             arm_id=arm.id if arm else None,
             time=dt.now().astimezone(),
@@ -511,7 +508,7 @@ class Monitor(Thread, ActionHandler):
         """
         # arm the system
         now = dt.now().astimezone()
-        arm = self._db_session.query(Arm).filter_by(disarm=None).first()
+        arm = self._db_session.scalar(select(Arm).where(~Arm.disarm.has()))
         if arm is None:
             user = self._db_session.get(User, user_id) if user_id else None
             arm = Arm(arm_type=arm_type, time=now, user=user, keypad_id=keypad_id)
@@ -520,9 +517,10 @@ class Monitor(Thread, ActionHandler):
             logger.info("Arm state to database: %s", arm.type)
             arm.type = ArmStates.merge(arm.type, arm_type)
 
-        for sensor in self._db_session.query(Sensor).filter_by(deleted=False).all():
+        sensors = self._db_session.scalars(select(Sensor).where(Sensor.deleted == False))
+        for sensor in sensors:
             delay = SensorHandler.get_sensor_delay(sensor, States.get(State.MONITORING))
-            logger.debug("Sensor (id=%s) delay: %s", sensor.id, delay)
+            logger.debug("Sensor %s(%s) delay: %s", sensor.name, sensor.id, delay)
             sensor_state = ArmSensor.from_sensor(arm=arm, sensor=sensor, timestamp=now, delay=delay)
             self._db_session.add(sensor_state)
 
@@ -558,15 +556,10 @@ class Monitor(Thread, ActionHandler):
         """
         # close the alert if the system is not alerting
         alert_states = [MONITORING_ALERT, MONITORING_ALERT_DELAY]
-        alert = self._db_session.query(Alert).filter_by(end_time=None).first()
+        alert = self._db_session.scalar(select(Alert).where(Alert.end_time.is_(None)))
         if alert and States.get(State.MONITORING) not in alert_states:
             alert.end_time = dt.now().astimezone()
             logger.info("Close invalid alert: %s", alert)
             send_alert_state(None)
 
-        # overwrite invalid values in the database with default values
-        SSHConfig.load_config(cleanup=True, session=self._db_session)
-        SyrenConfig.load_config(cleanup=True, session=self._db_session)
-        AlertSensitivityConfig.load_config(cleanup=True, session=self._db_session)
-        DyndnsConfig.load_config(cleanup=True, session=self._db_session)
         self._db_session.commit()

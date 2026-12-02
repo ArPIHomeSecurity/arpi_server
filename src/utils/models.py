@@ -11,11 +11,21 @@ from re import search
 
 import bcrypt
 from dateutil.tz.tz import tzlocal
-from sqlalchemy import Boolean, Column, DateTime, Enum, Float, Integer, MetaData, String
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Column,
+    DateTime,
+    Enum,
+    Float,
+    Integer,
+    MetaData,
+    String,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, backref, declarative_base, mapped_column, relationship
 from sqlalchemy.orm.mapper import validates
 from sqlalchemy.sql.schema import ForeignKey
-from stringcase import camelcase, snakecase
 
 from monitor.config.registry import get_registered_config_names, get_registered_config_sections
 from utils.constants import (
@@ -29,6 +39,7 @@ from utils.constants import (
     ROLE_USER,
 )
 from utils.dictionary import merge_dicts, replace_keys
+from utils.stringcase import camelcase, snakecase
 
 
 def hash_code(access_code):
@@ -117,7 +128,7 @@ class SensorType(BaseModel):
     name = Column(String(NAME_LENGTH))
     description = Column(String)
 
-    def __init__(self, id, name, description):
+    def __init__(self, name, description, id=None):
         self.id = id
         self.name = name
         self.description = description
@@ -151,17 +162,28 @@ class SensorContactTypes(str, enum.Enum):
 class ChannelTypes(str, enum.Enum):
     """Channel type"""
 
+    # Basic channel type for wired sensors
+    # The reference value is measured when the sensor is in its normal state
     BASIC = "basic"
+
+    # Normal channel type for wired sensors
+    # The reference value is calculated based on the EOL resistor configuration
     NORMAL = "normal"
+
+    # Zone doubling for wired sensors using channel A
+    # The reference value is calculated based on the EOL resistor configuration
     CHANNEL_A = "channel_a"
+    # Zone doubling for wired sensors using channel B
+    # The reference value is calculated based on the EOL resistor configuration
     CHANNEL_B = "channel_b"
 
 
 class Sensor(BaseModel):
     """
-    Model for the sensor table
+    Model for the sensor table.
 
-    The disconnected channel value is "-1".
+    Wired sensors use the channel field, while Zigbee sensors resolve their state
+    from a ZHA entity. Exactly one source is used.
     """
 
     NAME_LENGTH = 16
@@ -172,6 +194,8 @@ class Sensor(BaseModel):
     name = Column(String(NAME_LENGTH), nullable=False)
     description = Column(String, nullable=True)
     channel = Column(Integer, nullable=True)
+    zigbee_device_id = Column(Integer, ForeignKey("zigbee_device.id"), nullable=True)
+    zigbee_entity_id = Column(String(512), nullable=True)
     channel_type = Column(
         Enum(
             ChannelTypes.BASIC.value,
@@ -180,8 +204,7 @@ class Sensor(BaseModel):
             ChannelTypes.CHANNEL_B.value,
             name="channel_types",
         ),
-        nullable=False,
-        default=ChannelTypes.NORMAL.value,
+        nullable=True,
     )
     sensor_contact_type = Column(
         Enum(
@@ -189,8 +212,7 @@ class Sensor(BaseModel):
             SensorContactTypes.NC.value,
             name="sensor_contact_types",
         ),
-        nullable=False,
-        default=SensorContactTypes.NO.value,
+        nullable=True,
     )
     sensor_eol_count = Column(
         Enum(
@@ -198,8 +220,7 @@ class Sensor(BaseModel):
             SensorEOLCount.DOUBLE.value,
             name="sensor_eol_count",
         ),
-        nullable=False,
-        default=SensorEOLCount.SINGLE.value,
+        nullable=True,
     )
 
     reference_value = Column(Float, nullable=True)
@@ -209,6 +230,7 @@ class Sensor(BaseModel):
     alert = Column(Boolean, nullable=False, default=False)
     silent_alert = Column(Boolean, nullable=True, default=None)
     error = Column(Boolean, nullable=False, default=False)
+    tamper = Column(Boolean, nullable=True, default=None)
     enabled = Column(Boolean, nullable=False, default=True)
     deleted = Column(Boolean, nullable=False, default=False)
 
@@ -221,25 +243,30 @@ class Sensor(BaseModel):
     type_id = Column(Integer, ForeignKey("sensor_type.id"), nullable=False)
     type = relationship("SensorType", backref=backref("sensor_type", lazy="dynamic"))
     alerts = relationship("AlertSensor", back_populates="sensor")
+    zigbee_device = relationship("ZigbeeDevice", back_populates="sensors")
 
     ui_order = Column(Integer, nullable=True)
     ui_hidden = Column(Boolean, nullable=False, default=False)
 
     def __init__(
         self,
-        channel: int,
-        sensor_type: SensorType,
-        area: "Area",
-        name: str,
+        channel: int | None = None,
+        sensor_type: SensorType = None,
+        area: "Area" = None,
+        name: str = "",
         zone: "Zone" = None,
         description: str | None = None,
         enabled: bool = True,
         silent_alert: bool = False,
         monitor_period: int | None = None,
         monitor_threshold: int | None = None,
-        channel_type: ChannelTypes = ChannelTypes.BASIC,
-        sensor_contact_type: SensorContactTypes = SensorContactTypes.NO,
-        sensor_eol_count: SensorEOLCount = SensorEOLCount.SINGLE,
+        channel_type: ChannelTypes | None = ChannelTypes.BASIC,
+        sensor_contact_type: SensorContactTypes | None = SensorContactTypes.NO,
+        sensor_eol_count: SensorEOLCount | None = SensorEOLCount.SINGLE,
+        zigbee_device_id: int | None = None,
+        zigbee_entity_id: str | None = None,
+        ui_order: int | None = None,
+        ui_hidden: bool = False,
     ):
         self.channel = channel
         self.zone = zone
@@ -249,19 +276,73 @@ class Sensor(BaseModel):
         self.description = description
         self.enabled = enabled
         self.silent_alert = silent_alert
+        self.tamper = None
         self.monitor_period = monitor_period
         self.monitor_threshold = monitor_threshold
-        self.channel_type = channel_type
-        self.sensor_contact_type = sensor_contact_type
-        self.sensor_eol_count = sensor_eol_count
+        if channel is None:
+            self.channel_type = None
+            self.sensor_contact_type = None
+            self.sensor_eol_count = None
+        else:
+            self.channel_type = channel_type or ChannelTypes.BASIC
+            self.sensor_contact_type = sensor_contact_type or SensorContactTypes.NO
+            self.sensor_eol_count = sensor_eol_count or SensorEOLCount.SINGLE
+        self.zigbee_device_id = zigbee_device_id
+        self.zigbee_entity_id = zigbee_entity_id
+        self.ui_order = ui_order
+        self.ui_hidden = ui_hidden
         self.deleted = False
+        self._validate_source()
+
+    def _validate_source(self):
+        wired = self.channel is not None
+        zigbee_values = self.zigbee_device_id is not None or self.zigbee_entity_id is not None
+        zigbee = self.zigbee_device_id is not None and self.zigbee_entity_id is not None
+        if zigbee_values and not zigbee:
+            raise AssertionError("A Zigbee mapping requires a device and entity ID")
+        if wired == zigbee:
+            raise AssertionError(
+                "A sensor must use exactly one source: wired channel or Zigbee mapping"
+            )
+
+    @property
+    def is_zigbee(self) -> bool:
+        return self.zigbee_device_id is not None and self.zigbee_entity_id is not None
+
+    def supports_tamper(self, board_version: int) -> bool:
+        if not self.is_zigbee:
+            return (
+                self.channel is not None
+                and self.channel >= 0
+                and board_version == 3
+                and self.channel_type == ChannelTypes.NORMAL
+                and self.sensor_eol_count == SensorEOLCount.DOUBLE
+            )
+
+        if self.zigbee_device is None:
+            return False
+
+        metadata = self.zigbee_device.device_metadata
+        if not isinstance(metadata, dict):
+            return False
+
+        return any(
+            entity.get("entityId") == self.zigbee_entity_id
+            and entity.get("cluster") == "IAS Zone"
+            and entity.get("attribute") == "zone_status"
+            for entity in metadata.get("entities") or []
+            if isinstance(entity, dict)
+        )
 
     def update(self, data):
-        # reset reference value if channel changed
         if "channel" in data and data["channel"] != self.channel:
             self.reference_value = None
 
-        return self.update_record(
+        if "channel" in data and data.get("channel") is None:
+            # incoming data has camelCase key/field name format, but we need to use snake_case for the model
+            data = {**data, "zigbeeDeviceId": data.get("zigbeeDeviceId", self.zigbee_device_id)}
+
+        updated = self.update_record(
             (
                 "channel",
                 "channel_type",
@@ -277,9 +358,25 @@ class Sensor(BaseModel):
                 "monitor_period",
                 "monitor_threshold",
                 "silent_alert",
+                "zigbee_device_id",
+                "zigbee_entity_id",
             ),
             data,
         )
+        self._validate_source()
+
+        wired_settings = (
+            ("channel_type", ChannelTypes.BASIC),
+            ("sensor_contact_type", SensorContactTypes.NO),
+            ("sensor_eol_count", SensorEOLCount.SINGLE),
+        )
+        for attribute, default in wired_settings:
+            value = None if self.channel is None else getattr(self, attribute) or default
+            if getattr(self, attribute) != value:
+                setattr(self, attribute, value)
+                updated = True
+
+        return updated
 
     @property
     def serialized(self):
@@ -290,11 +387,14 @@ class Sensor(BaseModel):
                     "name",
                     "description",
                     "channel",
+                    "zigbee_device_id",
+                    "zigbee_entity_id",
                     "channel_type",
                     "sensor_contact_type",
                     "sensor_eol_count",
                     "alert",
                     "error",
+                    "tamper",
                     "zone_id",
                     "area_id",
                     "type_id",
@@ -315,8 +415,8 @@ class Sensor(BaseModel):
 
     @validates("channel")
     def validates_channel(self, key, channel):
-        assert -1 <= channel <= int(os.environ["INPUT_NUMBER"]), (
-            f"Incorrect 'channel' (0..{os.environ['INPUT_NUMBER']})"
+        assert channel is None or -1 <= channel <= int(os.environ["INPUT_NUMBER"]), (
+            f"Incorrect 'channel' (-1..{os.environ['INPUT_NUMBER']}) or None"
         )
         return channel
 
@@ -333,6 +433,113 @@ class Sensor(BaseModel):
             assert 0 <= monitor_threshold <= 100, "Incorrect 'monitor_threshold' (0..100)"
 
         return monitor_threshold
+
+
+class ZigbeeDevice(BaseModel):
+    """Model for a registered Zigbee device."""
+
+    __tablename__ = "zigbee_device"
+
+    NAME_LENGTH = 64
+    IEEE_ADDRESS_LENGTH = 23
+
+    id = Column(Integer, primary_key=True)
+    ieee_address = Column(String(IEEE_ADDRESS_LENGTH), nullable=False)
+    network_address = Column(Integer, nullable=True)
+    manufacturer = Column(String, nullable=True)
+    model = Column(String, nullable=True)
+    name = Column(String(NAME_LENGTH), nullable=True)
+    last_seen = Column(DateTime(timezone=True), nullable=True)
+    battery_level = Column(Integer, nullable=True)
+    signal_quality = Column(Integer, nullable=True)
+    device_metadata = Column("metadata", JSON, nullable=True)
+    sensors = relationship("Sensor", back_populates="zigbee_device")
+    deleted = Column(Boolean, nullable=False, default=False)
+
+    def __init__(
+        self,
+        ieee_address,
+        network_address=None,
+        manufacturer=None,
+        model=None,
+        name=None,
+        last_seen=None,
+        battery_level=None,
+        signal_quality=None,
+        metadata=None,
+    ):
+        self.ieee_address = ieee_address
+        self.network_address = network_address
+        self.manufacturer = manufacturer
+        self.model = model
+        self.name = name
+        self.last_seen = last_seen
+        self.battery_level = battery_level
+        self.signal_quality = signal_quality
+        self.device_metadata = metadata
+
+    def update(self, data):
+        if "metadata" in data:
+            data = {**data, "device_metadata": data["metadata"]}
+            del data["metadata"]
+
+        return self.update_record(
+            (
+                "ieee_address",
+                "network_address",
+                "manufacturer",
+                "model",
+                "name",
+                "last_seen",
+                "battery_level",
+                "signal_quality",
+                "device_metadata",
+            ),
+            data,
+        )
+
+    @property
+    def serialized(self):
+        serialized = self.serialize_attributes(
+            (
+                "id",
+                "ieee_address",
+                "network_address",
+                "manufacturer",
+                "model",
+                "name",
+                "last_seen",
+                "battery_level",
+                "signal_quality",
+                "device_metadata",
+            )
+        )
+        serialized["metadata"] = serialized.pop("device_metadata")
+        serialized["sensor_count"] = (
+            len([s for s in self.sensors if not s.deleted]) if self.sensors else 0
+        )
+        return convert2camel(serialized)
+
+    @validates("ieee_address")
+    def validates_ieee_address(self, key, ieee_address):
+        assert 1 <= len(ieee_address) <= self.IEEE_ADDRESS_LENGTH, (
+            f"Incorrect 'ieee_address' field length ({len(ieee_address)})"
+        )
+        return ieee_address
+
+    @validates("name")
+    def validates_name(self, key, name):
+        if name is not None:
+            assert 0 <= len(name) <= self.NAME_LENGTH, (
+                f"Incorrect 'name' field length ({len(name)})"
+            )
+        return name
+
+    @validates("battery_level", "signal_quality")
+    def validates_quality(self, key, value):
+        if value is not None:
+            assert 0 <= value <= 255, f"Incorrect '{key}' must be between 0 and 255, got {value}"
+        return value
 
 
 class Alert(BaseModel):
@@ -521,7 +728,7 @@ class ArmSensor(BaseModel):
     id = Column(Integer, primary_key=True)
     arm_id = Column(Integer, ForeignKey("arm.id"))
     sensor_id = Column(Integer, ForeignKey("sensor.id"))
-    channel = Column(Integer, nullable=False)
+    channel = Column(Integer, nullable=True)
     type_id = Column(Integer, ForeignKey("sensor_type.id"), nullable=False)
     name = Column(String(16), nullable=False)
     description = Column(String, nullable=False)
@@ -936,10 +1143,11 @@ class Option(BaseModel):
     """Model for option table"""
 
     __tablename__ = "option"
+    __table_args__ = (UniqueConstraint("name", "section", name="uq_option_name_section"),)
 
     OPTION_LENGTH = 32
 
-    id = Column(Integer, primary_key=True)
+    id = Column(Integer, autoincrement=True, primary_key=True)
     name = Column(String(OPTION_LENGTH), nullable=False)
     section = Column(String(OPTION_LENGTH), nullable=False)
     value = Column(String)

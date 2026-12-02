@@ -50,21 +50,24 @@ INSTALLERS = {
 COMPONENTS = INSTALLERS.keys()
 
 
+DEFAULT_CONFIG = InstallerConfig(
+    postgresql_version=os.getenv("POSTGRESQL_VERSION"),
+    nginx_version=os.getenv("NGINX_VERSION", "1.30.8"),
+    db_name=os.getenv("ARGUS_DB_NAME", "argus"),
+    data_set_name=os.getenv("DATA_SET_NAME", ""),
+    user=os.getenv("ARGUS_USER", "argus"),
+    board_version=int(os.getenv("BOARD_VERSION", "3")),
+    secrets_manager=SecretsManager(os.getenv("ARGUS_USER", "argus")),
+    use_simulator=os.getenv("USE_SIMULATOR", "false").lower() == "true",
+    verbose=False,
+)
+
+
 class ArpiOrchestrator:
     """Main orchestrator for ArPI installation components"""
 
     def __init__(self):
-        self.config = InstallerConfig(
-            postgresql_version=os.getenv("POSTGRESQL_VERSION"),
-            nginx_version=os.getenv("NGINX_VERSION", "1.30.4"),
-            db_name=os.getenv("ARGUS_DB_NAME", "argus"),
-            data_set_name=os.getenv("DATA_SET_NAME", ""),
-            user=os.getenv("ARGUS_USER", "argus"),
-            board_version=int(os.getenv("BOARD_VERSION", "3")),
-            secrets_manager=SecretsManager(os.getenv("ARGUS_USER", "argus")),
-            use_simulator=os.getenv("USE_SIMULATOR", "false").lower() == "true",
-            verbose=False,
-        )
+        self.config = DEFAULT_CONFIG
         self._installer_cache = {}
 
     def get_installer(self, component: str) -> BaseInstaller:
@@ -148,6 +151,7 @@ def bootstrap(ctx, component):
     """
     Install the full environment for the server or a specific component
     """
+    exit_code = 0
     ctx.ensure_object(dict)
     start_time = datetime.now().astimezone()
     click.echo("🚀 Starting ArPI bootstrap...")
@@ -158,6 +162,7 @@ def bootstrap(ctx, component):
     for comp in components:
         installer = orchestrator.get_installer(comp)
         if not installer:
+            exit_code = 1
             continue
 
         click.echo("=====================================")
@@ -169,18 +174,21 @@ def bootstrap(ctx, component):
             click.echo(f"⚠️ Failed to install '{comp}': {type(e).__name__}: {e!s}")
             click.echo(traceback.format_exc())
             installer.warnings.append(f"Installation failed: {type(e).__name__}: {e!s}")
+            exit_code = 1
 
     click.echo(f"Bootstrap completed in {datetime.now().astimezone() - start_time}")
 
-    if any(
-        orchestrator.get_installer(comp).warnings
-        for comp in components
-        if orchestrator.get_installer(comp)
-    ):
+    installed_components = []
+    for comp in components:
+        installer = orchestrator.get_installer(comp)
+        if installer:
+            installed_components.append((comp, installer))
+
+    if any(installer.warnings for _, installer in installed_components):
+        exit_code = 1
         click.echo("=====================================")
         click.echo("Installation completed with warnings:")
-        for comp in components:
-            installer = orchestrator.get_installer(comp)
+        for comp, installer in installed_components:
             for warning in installer.warnings:
                 click.echo(f"⚠️ Warning during {comp} bootstrap: {warning}")
 
@@ -196,6 +204,8 @@ def bootstrap(ctx, component):
         click.echo("🔄 A system reboot is required to apply all changes.")
         click.echo("Please reboot the system at your earliest convenience.")
 
+    sys.exit(exit_code)
+
 
 @cli.command()
 @click.argument("component", nargs=-1, type=click.Choice(COMPONENTS), required=False)
@@ -204,6 +214,7 @@ def post_install(ctx, component):
     """
     Run post-installation tasks such as database migrations
     """
+    exit_code = 0
     ctx.ensure_object(dict)
     start_time = datetime.now().astimezone()
     click.echo("🚀 Starting ArPI post-installation...")
@@ -214,6 +225,7 @@ def post_install(ctx, component):
     for comp in components:
         installer = orchestrator.get_installer(comp)
         if not installer:
+            exit_code = 1
             continue
 
         try:
@@ -228,18 +240,21 @@ def post_install(ctx, component):
             click.echo(f"⚠️ Failed to install '{comp}': {type(e).__name__}: {e!s}")
             click.echo(traceback.format_exc())
             installer.warnings.append(f"Installation failed: {type(e).__name__}: {e!s}")
+            exit_code = 1
 
     click.echo(f"Post-installation completed in {datetime.now().astimezone() - start_time}")
 
-    if any(
-        orchestrator.get_installer(comp).warnings
-        for comp in components
-        if orchestrator.get_installer(comp)
-    ):
+    installed_components = []
+    for comp in components:
+        installer = orchestrator.get_installer(comp)
+        if installer:
+            installed_components.append((comp, installer))
+
+    if any(installer.warnings for _, installer in installed_components):
+        exit_code = 1
         click.echo("=====================================")
         click.echo("Post-installation completed with warnings:")
-        for comp in components:
-            installer = orchestrator.get_installer(comp)
+        for comp, installer in installed_components:
             for warning in installer.warnings:
                 click.echo(f"⚠️ Warning during {comp} post-installation: {warning}")
             for info in installer.infos:
@@ -253,6 +268,8 @@ def post_install(ctx, component):
         click.echo("=====================================")
         click.echo("🔄 A system reboot is required to apply all changes.")
         click.echo("Please reboot the system at your earliest convenience.")
+
+    sys.exit(exit_code)
 
 
 @cli.command()
